@@ -94,6 +94,8 @@ niruremote setup --run
 nirux extras update            # later, for the extras you selected
 ```
 
+In NIRUX, `nirux manual niruremote` opens the short tour in the NIRUX manual.
+
 ### Standalone
 
 ```sh
@@ -153,14 +155,14 @@ niruremote doctor                      local diagnostics
 niruremote version
 ```
 
-`--timeout` bounds the SSH probe (1–30 seconds, default 3). `--print` shows the
+`--timeout` bounds the SSH probe (1 to 30 seconds, default 3). `--print` shows the
 planned SSH/VNC/RDP path without starting a session.
 
 ### Peer states
 
 | State | Meaning |
 |---|---|
-| `ready` | Verified: agent 0.2+, X11 session and x11vnc — connect any time |
+| `ready` | Verified: agent 0.2+, X11 session and x11vnc; connect any time |
 | `update-needed` | The machine runs NIRUREMOTE 0.1.x; update it there |
 | `not-installed` | SSH works but `niruremote` was not found remotely |
 | `backend-missing` | Agent installed but `x11vnc` is missing |
