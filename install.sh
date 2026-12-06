@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION=${NIRUREMOTE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)}
-VERSION=${VERSION:-0.1.0}
 MODE=system
 PREFIX=
 FORCE_BUILD=0
@@ -47,6 +45,17 @@ done
 
 SCRIPT_DIR=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR"
+
+# The version comes from this checkout (or NIRUREMOTE_VERSION), read after the
+# cd so the installer works from any directory and never guesses an old one.
+VERSION=${NIRUREMOTE_VERSION:-}
+if [ -z "$VERSION" ] && [ -f Cargo.toml ]; then
+    VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+fi
+if [ -z "$VERSION" ]; then
+    echo "install.sh: cannot determine the niruremote version (set NIRUREMOTE_VERSION)" >&2
+    exit 1
+fi
 
 download_binary() {
     local url="https://github.com/nirucon/niruremote/releases/download/v${VERSION}/niruremote"
