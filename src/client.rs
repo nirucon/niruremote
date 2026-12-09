@@ -80,7 +80,7 @@ fn state_rank(state: &str) -> u8 {
     }
 }
 
-fn probe_all(peers: &[Peer], timeout: Duration) -> Vec<(String, CachedPeer)> {
+pub fn probe_all(peers: &[Peer], timeout: Duration) -> Vec<(String, CachedPeer)> {
     let mut handles = Vec::new();
     let mut results = Vec::new();
     for peer in peers {
@@ -187,8 +187,16 @@ fn map_linux(local: crate::json::LocalState, checked_at: u64) -> CachedPeer {
         ),
         other => ("error".into(), format!("Agent state: {}", sanitize(other))),
     };
+    let locked = local.locker.is_some();
+    let kinds = if state == "update-needed" {
+        vec!["ssh".to_string()]
+    } else {
+        crate::remote::kinds_from_probe(&local)
+    };
     CachedPeer {
         state,
+        kinds,
+        locked,
         detail,
         mode,
         version,
@@ -201,6 +209,8 @@ fn map_linux(local: crate::json::LocalState, checked_at: u64) -> CachedPeer {
 fn cached_error(error: SshError, checked_at: u64) -> CachedPeer {
     CachedPeer {
         state: error.state.clone(),
+        kinds: Vec::new(),
+        locked: false,
         detail: error.detail.clone(),
         mode: None,
         version: None,
@@ -217,6 +227,8 @@ fn offline_cache(peer: &Peer, checked_at: u64) -> CachedPeer {
     };
     CachedPeer {
         state: "offline".into(),
+        kinds: Vec::new(),
+        locked: false,
         detail,
         mode: None,
         version: None,
@@ -229,6 +241,8 @@ fn offline_cache(peer: &Peer, checked_at: u64) -> CachedPeer {
 fn unsupported_cache() -> CachedPeer {
     CachedPeer {
         state: "unsupported".into(),
+        kinds: Vec::new(),
+        locked: false,
         detail: "not a remote desktop host".into(),
         mode: None,
         version: None,
@@ -245,6 +259,8 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
     if !port_open_ip(ip, 3389, Duration::from_secs(2)) {
         return CachedPeer {
             state: "unreachable".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "RDP port 3389 is closed; enable Remote Desktop on Windows".into(),
             mode: Some("rdp".into()),
             version: None,
@@ -256,6 +272,8 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
     if viewer::find_rdp().is_some() {
         CachedPeer {
             state: "client-ready".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "RDP reachable · Windows Remote Desktop".into(),
             mode: Some("rdp".into()),
             version: None,
@@ -266,6 +284,8 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
     } else {
         CachedPeer {
             state: "no-local-client".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "RDP reachable · install FreeRDP to connect".into(),
             mode: Some("rdp".into()),
             version: None,
@@ -283,6 +303,8 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
     if !port_open_ip(ip, 5900, Duration::from_secs(2)) {
         return CachedPeer {
             state: "unreachable".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "Screen Sharing port 5900 is closed; enable it in macOS".into(),
             mode: Some("vnc".into()),
             version: None,
@@ -294,6 +316,8 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
     if viewer::find_vnc().is_some() {
         CachedPeer {
             state: "client-ready".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "Screen Sharing reachable · macOS VNC".into(),
             mode: Some("vnc".into()),
             version: None,
@@ -304,6 +328,8 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
     } else {
         CachedPeer {
             state: "no-local-client".into(),
+            kinds: Vec::new(),
+            locked: false,
             detail: "VNC reachable · install a VNC viewer to connect".into(),
             mode: Some("vnc".into()),
             version: None,
@@ -317,6 +343,8 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
 fn unknown_cache(detail: &str) -> CachedPeer {
     CachedPeer {
         state: "unknown".into(),
+        kinds: Vec::new(),
+        locked: false,
         detail: detail.into(),
         mode: None,
         version: None,
@@ -457,7 +485,7 @@ pub fn connect(host: &str, options: &ConnectOptions) -> Result<(), String> {
     }
 }
 
-fn find_peer(snapshot: &Snapshot, host: &str) -> Option<Peer> {
+pub fn find_peer(snapshot: &Snapshot, host: &str) -> Option<Peer> {
     let host = host.trim_end_matches('.');
     snapshot
         .peers
@@ -600,7 +628,7 @@ impl Drop for Session {
     }
 }
 
-fn connect_linux(
+pub fn connect_linux(
     peer: &Peer,
     options: &ConnectOptions,
     sender: mpsc::Sender<Event>,
@@ -848,7 +876,7 @@ fn wait_for_viewer(
     }
 }
 
-fn format_connect_error(error: SshError, host: &str) -> String {
+pub fn format_connect_error(error: SshError, host: &str) -> String {
     let detail = sanitize(&error.detail);
     match error.state.as_str() {
         "not-installed" => {

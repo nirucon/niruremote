@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use x11rb::connection::{Connection, RequestConnection};
+use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
@@ -169,6 +169,8 @@ struct Picture {
     dirty: Vec<Rect>,
     /// Size changed: the UI must reallocate.
     resized: bool,
+    /// Host capture time (monotonic ms) of the newest frame not shown yet.
+    captured_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -274,8 +276,26 @@ fn net_thread(
     let mut decoder: Option<Box<dyn VideoDecoder>> = None;
     let mut need_key = false;
     let mut player: Option<crate::audio::Player> = None;
+    // A separate reader takes frames off the connection as they arrive, so
+    // the time a frame waits behind decoding is measured (and reported in
+    // its acknowledgement) instead of looking like network delay.
+    let (frames_tx, frames_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            let result = proto::read_frame(&mut reader);
+            let end = !matches!(result, Ok(Some(_)));
+            if frames_tx.send((result, Instant::now())).is_err() || end {
+                return;
+            }
+        }
+    });
     loop {
-        let frame = match proto::read_frame(&mut reader) {
+        let Ok((result, received)) = frames_rx.recv() else {
+            finish(Some("the connection closed".into()), None);
+            return;
+        };
+        let hold_us = received.elapsed().as_micros().min(u32::MAX as u128) as u32;
+        let frame = match result {
             Ok(Some(frame)) => frame,
             Ok(None) => {
                 finish(Some("the connection closed".into()), None);
@@ -355,6 +375,7 @@ fn net_thread(
                     Ack {
                         id: video.id,
                         bytes: frame.payload.len() as u32,
+                        hold_us,
                     }
                     .encode(),
                 ));
@@ -418,6 +439,7 @@ fn net_thread(
                     );
                     picture.dirty.push(rect);
                 }
+                picture.captured_ms = Some(video.captured_ms);
                 drop(picture);
                 let mut net = shared.net.lock().unwrap();
                 net.frames_shown += 1;
@@ -433,6 +455,7 @@ fn net_thread(
                     Ack {
                         id: refine.id,
                         bytes: frame.payload.len() as u32,
+                        hold_us,
                     }
                     .encode(),
                 ));
@@ -708,7 +731,6 @@ struct Ui {
     sender: LinkSender,
     shared: Arc<Shared>,
     args: Args,
-    title: String,
     focused: bool,
     grabbed: bool,
     released_by_user: bool,
@@ -885,7 +907,6 @@ fn run(args: Args) -> Result<(), String> {
         scale,
         sender: sender.clone(),
         shared: Arc::clone(&shared),
-        title,
         args,
         focused: false,
         grabbed: false,
@@ -1058,6 +1079,7 @@ impl Ui {
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
+        let captured;
         let dirty = {
             let mut picture = self.shared.picture.lock().unwrap();
             if picture.dirty.is_empty()
@@ -1067,6 +1089,7 @@ impl Ui {
                 return;
             }
             let dirty = std::mem::take(&mut picture.dirty);
+            captured = picture.captured_ms.take();
             let stride = picture.width as usize;
             let target = unsafe {
                 std::slice::from_raw_parts_mut(surface.addr.cast::<u32>(), surface.size / 4)
@@ -1121,6 +1144,14 @@ impl Ui {
         }
         // The server must have read the segment before the next copy.
         let _ = self.x.sync();
+        // Capture-to-screen time; only meaningful when host and viewer
+        // share a clock (tests on one machine).
+        if let Some(captured) = captured {
+            if std::env::var_os("NIRUREMOTE_TRACE").is_some() {
+                let latency = crate::util::monotonic_ms().saturating_sub(captured);
+                eprintln!("trace latency_ms={latency}");
+            }
+        }
         if self.overlay {
             self.stats_shown = None;
         }
@@ -1587,11 +1618,7 @@ impl Ui {
                     if down {
                         return Ok(self.command(keysym));
                     }
-                    if keysym == XK_ESCAPE
-                        || [b's', b'f', b'a', b'q', b'x']
-                            .iter()
-                            .any(|c| keysym_is(keysym, *c))
-                    {
+                    if keysym == XK_ESCAPE || b"sfaqx".iter().any(|c| keysym_is(keysym, *c)) {
                         return Ok(true);
                     }
                 }

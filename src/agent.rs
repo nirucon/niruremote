@@ -34,6 +34,12 @@ pub fn probe() -> LocalState {
     local.sessions = live_sessions().len() as u32;
     if local.session.session_type == "x11" {
         local.supported_modes.push(MODE_STREAM.into());
+        local.supported_modes.push(crate::remote::MODE_V2.into());
+    }
+    if crate::desktop::available() {
+        local
+            .supported_modes
+            .push(crate::remote::MODE_DESKTOP.into());
     }
 
     if let Some(runtime) = runtime {
@@ -60,10 +66,9 @@ pub fn probe() -> LocalState {
     } else if local.session.session_type != "x11" || local.session.display.is_none() {
         local.state = "no-session".into();
         local.last_error = Some("no active X11 desktop session was found".into());
-    } else if !local.backend.installed {
-        local.state = "backend-missing".into();
-        local.last_error = Some("x11vnc is not installed".into());
     } else {
+        // Protocol v2 needs no x11vnc; it is only the fallback for 0.2
+        // clients and the manual-tunnel listener.
         local.state = "inactive".into();
     }
     local

@@ -1,5 +1,4 @@
-use niruremote::client::ConnectOptions;
-use niruremote::{agent, client};
+use niruremote::agent;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -48,6 +47,7 @@ fn run() -> Result<(), String> {
         "disable" => agent::disable(),
         "ensure" => agent::ensure(has_flag(&rest, "--json")),
         "stream" => agent::stream(),
+        "gate" => niruremote::remote::gate(),
         "serve" => {
             if !has_flag(&rest, "--stdio") {
                 return Err("serve needs --stdio (it is run by connect over SSH)".into());
@@ -55,26 +55,119 @@ fn run() -> Result<(), String> {
             niruremote::serve::serve_stdio()
         }
         "peers" => {
-            let response = client::peers(has_flag(&rest, "--refresh"), timeout_from(&rest, 3)?)?;
+            let entries =
+                niruremote::remote::peers(has_flag(&rest, "--refresh"), timeout_from(&rest, 3)?)?;
             if has_flag(&rest, "--json") {
-                let text =
-                    serde_json::to_string_pretty(&response).map_err(|error| error.to_string())?;
-                println!("{text}");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&entries).map_err(|error| error.to_string())?
+                );
             } else {
-                client::print_peers(&response);
+                niruremote::remote::print_peers(&entries);
             }
             Ok(())
         }
+        "connections" => niruremote::connections::cli(&rest),
         "connect" => {
-            let host = positional(&rest)
-                .ok_or_else(|| "connect needs a Tailscale machine name or IP".to_string())?;
-            client::connect(
-                &host,
-                &ConnectOptions {
-                    print: has_flag(&rest, "--print"),
-                    timeout: timeout_from(&rest, 3)?,
-                },
-            )
+            let target = positional(&rest).ok_or_else(|| {
+                "connect needs a machine name, IP or saved connection".to_string()
+            })?;
+            let kind = value_of(&rest, "--kind");
+            if let Some(kind) = &kind {
+                if kind != "screen" && kind != "desktop" {
+                    return Err("--kind is screen or desktop".into());
+                }
+            }
+            let protocol = value_of(&rest, "--protocol");
+            if let Some(protocol) = &protocol {
+                if !["nirux", "rdp", "vnc", "ssh"].contains(&protocol.as_str()) {
+                    return Err("--protocol is nirux, rdp, vnc or ssh".into());
+                }
+            }
+            let audio = match value_of(&rest, "--audio").as_deref() {
+                None => None,
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                Some(_) => return Err("--audio is on or off".into()),
+            };
+            niruremote::remote::connect(&niruremote::remote::ConnectRequest {
+                target,
+                kind,
+                monitor: value_of(&rest, "--monitor"),
+                protocol,
+                audio,
+                view_only: has_flag(&rest, "--view-only"),
+                print: has_flag(&rest, "--print"),
+                timeout: timeout_from(&rest, 5)?,
+            })
+        }
+        "sessions" => {
+            if has_flag(&rest, "--watch") {
+                return niruremote::remote::watch_sessions();
+            }
+            let sessions = niruremote::remote::client_sessions();
+            if has_flag(&rest, "--json") {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&sessions).map_err(|error| error.to_string())?
+                );
+            } else {
+                niruremote::remote::print_sessions(&sessions);
+            }
+            Ok(())
+        }
+        "disconnect" => {
+            let which = positional(&rest).ok_or("disconnect needs a session id or all")?;
+            let count = niruremote::remote::disconnect(&which)?;
+            eprintln!("disconnected {count} session(s)");
+            Ok(())
+        }
+        "host" => match rest.first().map(String::as_str) {
+            Some("sessions") => {
+                let sessions = niruremote::serve::host_sessions();
+                if has_flag(&rest, "--json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&sessions)
+                            .map_err(|error| error.to_string())?
+                    );
+                } else if sessions.is_empty() {
+                    println!("No one is connected to this machine.");
+                } else {
+                    for session in &sessions {
+                        println!(
+                            "{:<24} {:<8} {:<4} from {} {}",
+                            session.id,
+                            session.kind,
+                            session.protocol,
+                            session.from,
+                            session.client
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Some("disconnect") => {
+                let which = rest
+                    .get(1)
+                    .ok_or("host disconnect needs a session id or all")?;
+                let count = niruremote::serve::host_disconnect(which)?;
+                eprintln!("ended {count} session(s)");
+                Ok(())
+            }
+            _ => Err("usage: niruremote host sessions [--json] | host disconnect ID|all".into()),
+        },
+        "send" => {
+            let mut positionals = positionals(&rest);
+            if positionals.len() < 2 {
+                return Err("usage: niruremote send TARGET FILE...".into());
+            }
+            let target = positionals.remove(0);
+            let files: Vec<std::path::PathBuf> = positionals
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect();
+            niruremote::remote::send(&target, &files, timeout_from(&rest, 5)?)
         }
         "setup" => agent::setup(has_flag(&rest, "--run")),
         "doctor" => agent::doctor(),
@@ -96,20 +189,34 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|argument| argument == flag)
 }
 
-fn positional(args: &[String]) -> Option<String> {
+const VALUE_FLAGS: &[&str] = &["--timeout", "--kind", "--monitor", "--protocol", "--audio"];
+
+fn positionals(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
     let mut index = 0;
     while index < args.len() {
         let argument = &args[index];
-        if argument == "--timeout" {
+        if VALUE_FLAGS.contains(&argument.as_str()) {
             index += 2;
             continue;
         }
-        if !argument.starts_with('-') {
-            return Some(argument.clone());
+        if !argument.starts_with('-') || argument == "-" {
+            out.push(argument.clone());
         }
         index += 1;
     }
-    None
+    out
+}
+
+fn positional(args: &[String]) -> Option<String> {
+    positionals(args).into_iter().next()
+}
+
+fn value_of(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|argument| argument == flag)
+        .and_then(|index| args.get(index + 1))
+        .cloned()
 }
 
 fn timeout_from(args: &[String], default: u64) -> Result<Duration, String> {

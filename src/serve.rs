@@ -17,7 +17,7 @@ use crate::events;
 use crate::inject::Injector;
 use crate::link::{self, LinkSender};
 use crate::proto::{
-    self, Ack, CODEC_H264, Channel, CursorPos, Frame, HostStats, InputEvent, Rect, Refine, Status,
+    self, Ack, CODEC_H264, Channel, CursorPos, Frame, HostStats, InputEvent, Refine, Status,
     VideoConfig, VideoFrame, Welcome, kind,
 };
 use crate::tiles::Tiles;
@@ -26,16 +26,16 @@ use crate::wake::{self, Waker};
 use crate::{agent, audio, clipboard, desktop, files, lossless, session};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub enum HostEvent {
-    Ack(Ack),
+    Ack(Ack, Instant),
     KeyRequest,
     Resize(u32, u32),
     Settings(proto::Settings),
@@ -336,9 +336,9 @@ fn run_session(
                         (Channel::Control, kind::SETTINGS) => {
                             frame.parse_json().ok().map(HostEvent::Settings)
                         }
-                        (Channel::Video, kind::VIDEO_ACK) => {
-                            Ack::decode(&frame.payload).ok().map(HostEvent::Ack)
-                        }
+                        (Channel::Video, kind::VIDEO_ACK) => Ack::decode(&frame.payload)
+                            .ok()
+                            .map(|ack| HostEvent::Ack(ack, Instant::now())),
                         (Channel::Video, kind::VIDEO_KEY_REQUEST) => Some(HostEvent::KeyRequest),
                         (Channel::Clipboard, kind::CLIP_DATA) => {
                             if let (Some(clip), Ok((mime, data))) =
@@ -442,6 +442,7 @@ struct Stats {
     video_bytes: u64,
     refine_bytes: u64,
     encode_time: Duration,
+    grab_time: Duration,
 }
 
 struct Stream<'a> {
@@ -493,7 +494,11 @@ impl Stream<'_> {
             }
             loop {
                 match events_rx.try_recv() {
-                    Ok(HostEvent::Ack(ack)) => self.controller.on_ack(ack.id, now),
+                    Ok(HostEvent::Ack(ack, at)) => self.controller.on_ack(
+                        ack.id,
+                        at.checked_sub(Duration::from_micros(ack.hold_us as u64))
+                            .unwrap_or(at),
+                    ),
                     Ok(HostEvent::KeyRequest) => {
                         self.force_key = true;
                         self.controller.reset_in_flight();
@@ -620,10 +625,12 @@ impl Stream<'_> {
     /// Capture the damage, encode and send one frame. False when nothing
     /// in the streamed area changed.
     fn send_frame(&mut self, now: Instant) -> Result<bool, String> {
+        let grab_start = Instant::now();
         let rects = self.capture.take_damage()?;
         if !rects.is_empty() {
             self.capture.grab(&rects)?;
         }
+        self.stats.grab_time += grab_start.elapsed();
         let (width, height) = self.capture.size();
         for rect in &rects {
             self.tiles.damage(*rect, now);
@@ -657,7 +664,7 @@ impl Stream<'_> {
             data: encoded.data,
         };
         let payload = frame.encode();
-        self.controller.on_sent(id, payload.len(), now);
+        self.controller.on_sent(id, payload.len(), Instant::now());
         self.stats.frames += 1;
         self.stats.video_bytes += payload.len() as u64;
         self.sender
@@ -679,7 +686,7 @@ impl Stream<'_> {
             data,
         }
         .encode();
-        self.controller.on_sent(id, payload.len(), now);
+        self.controller.on_sent(id, payload.len(), Instant::now());
         self.stats.refine_bytes += payload.len() as u64;
         self.sender
             .send(Frame::new(Channel::Video, kind::VIDEO_REFINE, payload));
@@ -733,6 +740,28 @@ impl Stream<'_> {
             },
             refine_kbps: (self.stats.refine_bytes as f32 * 8.0 / 1000.0 / seconds) as u32,
         };
+        if let Some(path) = std::env::var_os("NIRUREMOTE_TRACE_FILE") {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    file,
+                    "fps={:.1} kbps={} refine_kbps={} target_kbps={} encode_ms={:.1} grab_ms={:.1} base_rtt_ms={} in_flight={} window={}",
+                    stats.fps,
+                    stats.kbps,
+                    stats.refine_kbps,
+                    stats.target_kbps,
+                    stats.encode_ms,
+                    self.stats.grab_time.as_secs_f32() * 1000.0 / self.stats.frames.max(1) as f32,
+                    self.controller.base_rtt().map_or(0, |rtt| rtt.as_millis()),
+                    self.controller.in_flight_bytes(),
+                    self.controller.window_bytes()
+                );
+            }
+        }
         self.sender
             .send(Frame::json(Channel::Stats, kind::STATS, &stats));
         self.stats = Stats {
@@ -767,7 +796,6 @@ impl Stream<'_> {
             }
             .encode(),
         ));
-        let _ = Rect::default();
         Ok(())
     }
 }
@@ -833,6 +861,3 @@ pub fn host_disconnect(which: &str) -> Result<usize, String> {
     }
     Ok(chosen.len())
 }
-
-#[allow(dead_code)]
-fn unused(_: Sender<HostEvent>, _: &mut dyn Read) {}

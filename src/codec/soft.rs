@@ -17,6 +17,34 @@ use openh264::encoder::{
 };
 use openh264::formats::YUVSource;
 
+/// Encoder knobs (the defaults are what the stream uses; the benchmark
+/// test compares them).
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    pub screen: bool,
+    pub threads: u16,
+    pub scene_change: bool,
+    pub background: bool,
+    pub adaptive_quant: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning {
+            // Measured at 1080p on othala (bench_encoder): the screen
+            // content mode costs about 31 ms per frame against 10 ms for the
+            // real-time camera mode, for frames about 2.5 times smaller.
+            // The stream refines still areas losslessly anyway, so the
+            // cheaper mode wins.
+            screen: false,
+            threads: 4,
+            scene_change: true,
+            background: true,
+            adaptive_quant: true,
+        }
+    }
+}
+
 pub struct Encoder {
     inner: openh264::encoder::Encoder,
     bitrate: u32,
@@ -48,16 +76,30 @@ impl YUVSource for Source<'_> {
 
 impl Encoder {
     pub fn new(width: u32, height: u32, bitrate: u32, fps: u32) -> Result<Encoder, String> {
+        Encoder::with_tuning(width, height, bitrate, fps, Tuning::default())
+    }
+
+    pub fn with_tuning(
+        width: u32,
+        height: u32,
+        bitrate: u32,
+        fps: u32,
+        tuning: Tuning,
+    ) -> Result<Encoder, String> {
         if width > 3840 || height > 2160 {
             return Err(format!(
                 "OpenH264 supports up to 3840x2160, not {width}x{height}"
             ));
         }
         let threads = std::thread::available_parallelism()
-            .map(|count| count.get().min(4) as u16)
+            .map(|count| count.get().min(tuning.threads as usize) as u16)
             .unwrap_or(1);
         let config = EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
+            .usage_type(if tuning.screen {
+                UsageType::ScreenContentRealTime
+            } else {
+                UsageType::CameraVideoRealTime
+            })
             .rate_control_mode(RateControlMode::Bitrate)
             .bitrate(BitRate::from_bps(bitrate))
             .max_frame_rate(FrameRate::from_hz(fps as f32))
@@ -65,9 +107,9 @@ impl Encoder {
             .complexity(Complexity::Low)
             .intra_frame_period(IntraFramePeriod::from_num_frames(0))
             .num_threads(threads)
-            .scene_change_detect(true)
-            .background_detection(true)
-            .adaptive_quantization(true);
+            .scene_change_detect(tuning.scene_change)
+            .background_detection(tuning.background)
+            .adaptive_quantization(tuning.adaptive_quant);
         let inner = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|error| format!("OpenH264 encoder: {error}"))?;
         Ok(Encoder {
@@ -179,5 +221,102 @@ impl VideoDecoder for Decoder {
                 uv_stride,
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::codec::VideoEncoder;
+
+    /// `cargo test --release bench_encoder -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_encoder() {
+        let (w, h) = (1920u32, 1080u32);
+        let mut bgrx = vec![0u8; (w * h * 4) as usize];
+        // Text-like texture.
+        for (i, px) in bgrx.chunks_mut(4).enumerate() {
+            let x = i as u32 % w;
+            let y = i as u32 / w;
+            let v = if (x / 7 + y / 13) % 5 == 0 && y % 13 < 9 {
+                220
+            } else {
+                30
+            };
+            px[0] = v;
+            px[1] = v;
+            px[2] = v;
+        }
+        let variants = [
+            ("default", Tuning::default()),
+            (
+                "1 thread",
+                Tuning {
+                    threads: 1,
+                    ..Tuning::default()
+                },
+            ),
+            (
+                "no aq/bg/scene",
+                Tuning {
+                    adaptive_quant: false,
+                    background: false,
+                    scene_change: false,
+                    ..Tuning::default()
+                },
+            ),
+            (
+                "camera",
+                Tuning {
+                    screen: false,
+                    ..Tuning::default()
+                },
+            ),
+            (
+                "camera no aq/bg/scene",
+                Tuning {
+                    screen: false,
+                    adaptive_quant: false,
+                    background: false,
+                    scene_change: false,
+                    ..Tuning::default()
+                },
+            ),
+        ];
+        for (name, tuning) in variants {
+            let mut enc = Encoder::with_tuning(w, h, 2_000_000, 30, tuning).unwrap();
+            let mut pic = Yuv420::new(w, h);
+            let full = crate::proto::Rect::new(0, 0, w, h);
+            crate::convert::bgrx_to_i420(&bgrx, (w * 4) as usize, w, h, full, &mut pic);
+            enc.encode(&pic, true).unwrap();
+            let mut frame = bgrx.clone();
+            let mut total = std::time::Duration::ZERO;
+            let mut bytes = 0;
+            let n = 60;
+            for f in 0..n {
+                // A 600x400 "window" moving 12 px per frame.
+                frame.copy_from_slice(&bgrx);
+                let ox = 100 + f * 12;
+                for y in 150..550u32 {
+                    for x in ox..ox + 600 {
+                        let o = ((y * w + x) * 4) as usize;
+                        frame[o] = 200;
+                        frame[o + 1] = (x % 256) as u8;
+                        frame[o + 2] = (y % 256) as u8;
+                    }
+                }
+                crate::convert::bgrx_to_i420(&frame, (w * 4) as usize, w, h, full, &mut pic);
+                let start = std::time::Instant::now();
+                let out = enc.encode(&pic, false).unwrap();
+                total += start.elapsed();
+                bytes += out.data.len();
+            }
+            println!(
+                "{name:<24} {:.1} ms/frame, {} bytes/frame",
+                total.as_secs_f64() * 1000.0 / n as f64,
+                bytes / n as usize
+            );
+        }
     }
 }

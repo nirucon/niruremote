@@ -18,13 +18,15 @@ struct Queues {
     closed: bool,
 }
 
+type SentHook = Box<dyn Fn(&Frame) + Send>;
+
 struct Shared {
     state: Mutex<Queues>,
     ready: Condvar,
     sent_bytes: AtomicU64,
     failed: AtomicBool,
     /// Called after each frame of a watched channel left our buffers.
-    on_sent: Mutex<Option<Box<dyn Fn(&Frame) + Send>>>,
+    on_sent: Mutex<Option<SentHook>>,
 }
 
 #[derive(Clone)]

@@ -155,6 +155,12 @@ pub struct PeersResponse {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CachedPeer {
     pub state: String,
+    /// Session kinds the host offers (0.3+): screen, desktop, ssh.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// The shared screen is locked.
+    #[serde(default)]
+    pub locked: bool,
     pub detail: String,
     pub mode: Option<String>,
     pub version: Option<String>,

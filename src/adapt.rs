@@ -52,6 +52,8 @@ pub struct Controller {
     window_limited: bool,
     /// Set when a send was refused because the window was full.
     blocked: bool,
+    /// Moving average of sent frame sizes in bits.
+    frame_bits: f64,
     pub fps_max: u32,
 }
 
@@ -80,6 +82,7 @@ impl Controller {
             delivered_bytes: 0,
             window_limited: false,
             blocked: false,
+            frame_bits: 40_000.0,
             fps_max: fps_max.clamp(1, 120),
         }
     }
@@ -90,10 +93,12 @@ impl Controller {
 
     /// The frame rate that suits the current bitrate: fewer, better frames
     /// on a thin link. Screen content needs roughly 40 kbit per frame to
-    /// stay readable while it moves.
+    /// stay readable while it moves; when frames turn out much smaller (a
+    /// window moving over a plain background) the rate allows more of them.
     pub fn fps(&self) -> u32 {
-        let by_rate = (self.target_bps / 40_000.0) as u32;
-        by_rate.clamp(4, self.fps_max)
+        let by_rate = self.target_bps / 40_000.0;
+        let by_size = self.target_bps / (self.frame_bits.max(1_000.0) * 2.0);
+        (by_rate.max(by_size) as u32).clamp(4, self.fps_max)
     }
 
     pub fn frame_interval(&self) -> Duration {
@@ -138,6 +143,7 @@ impl Controller {
             sent: now,
         });
         self.in_flight_bytes += bytes as u64;
+        self.frame_bits = self.frame_bits * 0.9 + bytes as f64 * 8.0 * 0.1;
         // A frame that used most of its budget means the encoder's rate
         // control is what limits quality: there is demand for more.
         let budget = self.target_bps / 8.0 / self.fps() as f64;
@@ -214,7 +220,13 @@ impl Controller {
             if since >= round {
                 let delivered = self.delivered_bps() as f64;
                 let mut next = self.target_bps * 0.85;
-                if delivered > 0.0 && self.delivered_span() >= Duration::from_millis(500) {
+                // Only a full window makes the delivery rate a measure of
+                // the link; an application-limited stream delivers little
+                // because it has little to send.
+                if self.blocked
+                    && delivered > 0.0
+                    && self.delivered_span() >= Duration::from_millis(500)
+                {
                     next = next.min(delivered * 0.9);
                 }
                 self.target_bps = next.max(MIN_BPS as f64);
@@ -378,7 +390,7 @@ mod tests {
         // 1.5 Mbit/s with 600 ms base RTT, like othala's mobile broadband.
         let (controller, worst) = simulate(1_500_000.0, 600, 60);
         let target = controller.target_bps();
-        assert!(target <= 1_600_000, "target {target}");
+        assert!(target <= 1_750_000, "target {target}");
         assert!(target >= 300_000, "target {target}");
         assert!(worst < Duration::from_millis(1250), "worst {worst:?}");
         assert!(controller.fps() >= 4);

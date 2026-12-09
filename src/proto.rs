@@ -619,12 +619,16 @@ impl Refine {
 pub struct Ack {
     pub id: u32,
     pub bytes: u32,
+    /// Microseconds the frame waited in the viewer between arriving and
+    /// this acknowledgement (behind decoding of earlier frames). The host
+    /// subtracts it to see the network's own delay.
+    pub hold_us: u32,
 }
 
 impl Ack {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Out::default();
-        out.u32(self.id).u32(self.bytes);
+        out.u32(self.id).u32(self.bytes).u32(self.hold_us);
         out.done()
     }
     pub fn decode(payload: &[u8]) -> Result<Ack, String> {
@@ -632,6 +636,7 @@ impl Ack {
         Ok(Ack {
             id: input.u32()?,
             bytes: input.u32()?,
+            hold_us: input.u32().unwrap_or(0),
         })
     }
 }
@@ -953,7 +958,11 @@ mod tests {
             visible: true,
         };
         assert_eq!(CursorPos::decode(&position.encode()).unwrap(), position);
-        let ack = Ack { id: 9, bytes: 1000 };
+        let ack = Ack {
+            id: 9,
+            bytes: 1000,
+            hold_us: 1500,
+        };
         assert_eq!(Ack::decode(&ack.encode()).unwrap(), ack);
         let refine = Refine {
             id: 4,

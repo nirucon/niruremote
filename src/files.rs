@@ -283,17 +283,14 @@ pub fn serve_transfer(mut input: File, output: File, _hello: &proto::Hello) -> R
         },
     ));
     let mut receiver = Receiver::new(sender.clone(), crate::agent::ssh_source());
-    loop {
-        match proto::read_frame(&mut input) {
-            Ok(Some(frame)) => match (frame.channel, frame.kind) {
-                (Channel::Files, _) => receiver.handle(&frame),
-                (Channel::Control, kind::PING) => {
-                    sender.send(Frame::new(Channel::Control, kind::PONG, frame.payload));
-                }
-                (Channel::Control, kind::BYE) => break,
-                _ => {}
-            },
-            _ => break,
+    while let Ok(Some(frame)) = proto::read_frame(&mut input) {
+        match (frame.channel, frame.kind) {
+            (Channel::Files, _) => receiver.handle(&frame),
+            (Channel::Control, kind::PING) => {
+                sender.send(Frame::new(Channel::Control, kind::PONG, frame.payload));
+            }
+            (Channel::Control, kind::BYE) => break,
+            _ => {}
         }
     }
     receiver.abort_all();
