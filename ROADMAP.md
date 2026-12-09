@@ -1,8 +1,42 @@
 # NIRUREMOTE roadmap
 
-Status after **0.2.0** (2026-11-05). This is a working list, not a promise that
+Status after **0.3.0** (in development, 2026-12-09). This is a working list, not a promise that
 every item belongs in the next release. Security and access-affecting work comes
 before cosmetics.
+
+## Done in 0.3.0
+
+- [x] Protocol v2 over `ssh HOST niruremote serve --stdio`: versioned framing,
+  channels for video, input, cursor, sound, clipboard, files and stats; 0.2
+  hosts fall back to x11vnc.
+- [x] X11 streamer: XDamage + MIT-SHM capture of changed regions only (zero
+  wake-ups on a still screen), monitor selection, H.264 with VA-API (Intel
+  iHD, AMD radeonsi) or OpenH264, lossless refinement of still tiles.
+- [x] Delay-based rate control tested with `tc netem` (600 ms round trip,
+  1.5 Mbit/s) in a private namespace.
+- [x] Native viewer `niruremote-viewer` (NIRUKIT): scaling, HiDPI, keyboard
+  grab with Ctrl+Alt+Shift viewer keys, local cursor, link overlay.
+- [x] Sound (PipeWire + Opus), clipboard both ways with the password manager
+  rule, files by drag and drop and `niruremote send`.
+- [x] Own desktops through `niruremote-desktop` (resize with the window,
+  detach/attach, sound from the private PipeWire).
+- [x] CLI contract for NIRU Launcher and NIRUBAR: `peers --json`,
+  `connections`, `sessions [--watch] --json`, `disconnect`, `host sessions`,
+  `host disconnect`.
+- [x] Saved connections with Secret Service passwords; RDP (Windows, GNOME and
+  KDE Wayland), VNC (macOS) and SSH (NIRUTERM) launchers.
+- [x] `niruremote gate` forced command for a restricted key.
+
+## Next after 0.3.0
+
+- [ ] HEVC 4:4:4 on GPUs that have it (Arrow Lake): sharper colour edges while
+  moving. H.264 4:4:4 does not exist in libva, so 0.3 refines losslessly.
+- [ ] Keyboard layout independence (send keysyms when the layouts differ).
+- [ ] Sound without the 50 reads per second of a silent `pw-cat`: a native
+  PipeWire stream that pauses while the sink is idle.
+- [ ] VA-API rate control on Intel low-power encoders without HuC firmware
+  (constant QP steered by NIRUREMOTE today) overshoots on full-screen motion.
+- [ ] Wayland host capture (PipeWire screencast portal).
 
 ## Done in 0.2.0
 
@@ -36,7 +70,7 @@ before cosmetics.
 - [x] Platform instructions for Debian/Ubuntu, Arch, Void, Windows RDP,
   macOS Screen Sharing and Windows/macOS clients to a NIRUX host.
 
-## P0 — before calling this a NIRUX extra
+## P0: before calling this a NIRUX extra
 
 - [ ] Add a NIRUX launcher view (`nirulauncher --remote` or the Tailscale view)
       using `niruremote peers --json` and `niruremote connect`.
@@ -45,7 +79,7 @@ before cosmetics.
 - [ ] Verify `nirux extras install niruremote`, `extras update` and uninstall
       on a real NIRUX release that includes the 0.1.6 extras row.
 
-## P1 — security and lifecycle
+## P1: security and lifecycle
 
 - [ ] A user service (`systemd --user` and runit) so `enable` survives
       logout/reboot when explicitly requested. Default remains off.
@@ -62,7 +96,7 @@ before cosmetics.
       is a foreground process).
 - [ ] Make `enable` optionally auto-disable after a chosen idle time.
 
-## P2 — usability and performance
+## P2: usability and performance
 
 - [ ] Launcher: background `--refresh`, incremental "checking…" rows, cached
       results first, no UI freeze on a slow peer.
@@ -80,7 +114,7 @@ before cosmetics.
       Tailscale Serve with app-level authentication. Never Tailscale Funnel.
 - [ ] Diagnose DERP relay vs direct path and show expected latency.
 
-## P3 — broader protocols
+## P3: broader protocols
 
 - [ ] Wayland host support through a portal/`wayvnc` backend. The state model
       already has `unsupported-wayland` as a distinct outcome.

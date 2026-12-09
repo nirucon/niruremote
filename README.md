@@ -8,81 +8,95 @@ Graphical remote desktop between your own machines, over Tailscale and SSH, with
 
 NIRUREMOTE lists every machine in your Tailscale tailnet, shows whether remote
 desktop is actually installed and ready on it, and opens a real graphical
-session. Linux/X11 hosts are served by **x11vnc** attached to the existing
-session and carried **inside the SSH connection itself**: no VNC port exists on
-the host, the client, the LAN or the tailnet. Windows targets open with RDP and
-macOS targets with VNC when those services are enabled on the target.
+session in its own window. Between NIRUX machines it uses its own protocol
+(**protocol v2**) carried **inside one SSH connection**: no port exists on the
+host, the client, the LAN or the tailnet. Windows and GNOME/KDE Wayland hosts
+open with RDP, macOS hosts with VNC, and any host can open a terminal with SSH.
 
 Why it is built this way:
 
 - **Tailscale is the network.** No relay, account, cloud inbox or public port.
-- **SSH is the control plane.** Remote checks use a fixed command
-  (`niruremote probe --json`), never a shell string.
-- **No port at all.** `connect` runs `x11vnc -inetd` on the SSH channel; on the
-  client the viewer uses a private one-shot Unix socket. Nothing listens.
+- **SSH is the transport.** The client runs exactly
+  `ssh HOST niruremote serve --stdio` (or `probe --json`), never a shell
+  string; video, input, cursor, sound, clipboard and files are channels of
+  that one connection.
+- **No port at all.** Nothing listens anywhere, on either end.
+- **Frugal.** A still screen costs nothing: the host captures only what X
+  reports as changed (XDamage), so an idle session has no frames, no timers
+  and close to zero wake-ups on both ends.
 - **Truthful states.** "Online" is not "ready"; every peer gets a precise state
   and NIRUREMOTE says when the remote screen is locked.
-- **Temporary by default.** A session lives exactly as long as the SSH channel.
 
-Release 0.2.0 was a security and reliability release after the
-[0.2 review](docs/REVIEW-0.2.md). Both ends must run 0.2.0 or newer: a 0.1.x
-agent shows as `update-needed`, and a 0.1.x client is told to update.
+Release 0.3.0 replaces x11vnc and the external VNC viewer between NIRUX
+machines with protocol v2 and the native `niruremote-viewer`. A host that
+still runs 0.2 is reached through the old x11vnc path automatically.
 
 ## Features
 
-- Peer list from `tailscale status`, with parallel, bounded SSH probes and a
-  private cache.
-- One-command connect to Linux/X11 hosts through TigerVNC over SSH.
-- Windows targets through FreeRDP (`xfreerdp3`, `xfreerdp` or `wlfreerdp`) and
-  macOS targets through TigerVNC.
-- `enable`/`disable`: a password-protected, loopback-only listener for manual
-  SSH tunnels from Windows or macOS clients.
-- Sessions end when the viewer closes, on Ctrl+C, when the client is killed or
-  the network path dies (within 30 s on the host, about 15 s on the client).
-- Desktop notification on the host when a session starts and ends.
-- The lock screen is respected: a viewer of a locked session sees NIRULOCK and
-  needs the account password. NIRUREMOTE never unlocks.
+- **Native viewer** (`niruremote-viewer`): NIRUKIT look, scales to the window
+  and HiDPI, full keyboard (shortcuts go to the host while it has focus), local
+  cursor, a link-health overlay (round trip, frames per second, kbit/s, codec).
+- **H.264 video** with VA-API on the GPU when there is one (Intel and AMD,
+  probed at run time) and OpenH264 in software otherwise; regions that stop
+  changing are sent again **losslessly**, so text is sharp once it stands
+  still.
+- **Adaptive** to the link: bitrate and frame rate follow the measured round
+  trip and delivery rate, so input stays responsive on mobile broadband
+  (tested at 600 ms round trip).
+- **Monitor selection**: one monitor or all (`--monitor N|NAME|primary|all`).
+- **Own desktops** (`--kind desktop`): a private NIRUX desktop on the host in
+  the size of your window that keeps running when you leave, like tmux.
+- **Sound** from the host's default output (PipeWire, Opus): on by default for
+  own desktops, a toggle for screens.
+- **Clipboard** both ways (text and images), only while the viewer has focus;
+  content marked by password managers is never sent.
+- **Files**: drop files on the viewer or run `niruremote send HOST FILE...`;
+  they land in `~/Downloads/niruremote/` on the host with a notification.
+- **Saved connections** (`connections.toml`) with passwords for RDP/VNC in the
+  login keyring (Secret Service, never a prompt).
+- The lock screen is respected: a locked host shows NIRULOCK in the stream and
+  NIRUREMOTE never unlocks it. The host gets a notification when a session
+  starts and ends.
 - Hardened SSH (`BatchMode=yes`, `StrictHostKeyChecking=yes`, no forwarding or
-  connection sharing from user config); x11vnc runs as the logged-in user, never
-  root; Tailscale Funnel is never used. Full threat model in
-  [docs/SECURITY.md](docs/SECURITY.md).
-- `setup` finds and, with `--run`, installs x11vnc and a viewer with a visible
-  sudo/doas prompt.
+  connection sharing from user config); everything runs as the logged-in user,
+  never root. Threat model: [docs/SECURITY.md](docs/SECURITY.md).
 
-| Role | Platform | Status in 0.2.0 |
+| Role | Platform | Status in 0.3.0 |
 |---|---|---|
-| Host (share a desktop) | Debian / Ubuntu, Arch, Void (X11) | **supported** |
-| Client (open a session) | Debian / Ubuntu, Arch, Void | **supported** |
-| Target | Windows with Remote Desktop enabled | **supported** (RDP client) |
-| Target | macOS with Screen Sharing enabled | **supported** (VNC client) |
-| Host | Windows / macOS | not configured by NIRUREMOTE; use their native RDP/VNC server and a client |
-| Host | Wayland | reported as `unsupported-wayland` |
-| Client | Windows / macOS | no NIRUREMOTE build; use the documented SSH tunnel + VNC viewer, or connect to Windows/macOS targets from a Linux client |
+| Host (share a screen, own desktops) | Debian / Ubuntu, Arch, Void (X11) | **supported** |
+| Client | Debian / Ubuntu, Arch, Void | **supported** |
+| Host | Windows with Remote Desktop | **supported** (RDP, FreeRDP) |
+| Host | GNOME or KDE on Wayland with their built-in remote desktop | **supported** (RDP) |
+| Host | macOS with Screen Sharing | **supported** (VNC, TigerVNC) |
+| Host | NIRUREMOTE 0.2 | **supported** (x11vnc fallback) |
+| Client | Windows / macOS | no NIRUREMOTE build |
 
 ## Requirements
 
-- **Tailscale** installed and logged in on both ends. NIRUREMOTE only reads the
-  local Tailscale daemon for discovery; it does not change your tailnet.
+- **Tailscale** on both ends. NIRUREMOTE only reads the local Tailscale daemon.
 - **An OpenSSH server on every Linux host** and **key-based SSH login** from the
-  client; password-only SSH shows `ssh-denied`. Tailscale SSH is not required.
-- **A real X11 session on the host** (NIRUX is X11). A headless server shows
-  `no-session`; NIRUREMOTE does not create a virtual desktop.
-- Host: `x11vnc`, and `niruremote` in a non-interactive SSH `PATH`
-  (`/usr/local/bin`, the default install, works).
-- Client: `ssh`, a TigerVNC viewer, and FreeRDP for Windows targets.
-- x86_64 Linux. The release is a statically linked binary, the same for Debian,
-  Arch and Void; no Rust is needed.
+  client; password-only SSH shows `ssh-denied`.
+- Host: an X11 session for kind `screen`, the Xorg dummy driver for own
+  desktops, PipeWire (`pw-cat`) for sound, and `niruremote` in a
+  non-interactive SSH `PATH` (`/usr/local/bin`, the default install, works).
+- Client: `ssh`; FreeRDP for RDP hosts and a TigerVNC viewer for macOS and 0.2
+  hosts.
+- Optional on both: VA-API drivers (`intel-media-driver`/`iHD`, Mesa
+  `radeonsi`) for H.264 on the GPU, and `libopus` for sound.
+- x86_64 Linux with glibc 2.35 or newer (the release is built on Ubuntu
+  22.04). libva and libopus are loaded at run time when present, so the
+  programs start without them.
 
-| Distribution | Host backend | VNC viewer | Windows RDP client |
-|---|---|---|---|
-| Debian / Ubuntu | `x11vnc` | `tigervnc-viewer` (`xtigervncviewer`) | `freerdp3-x11` (Debian 12: `freerdp2-x11`) |
-| Arch Linux | `x11vnc` | `tigervnc` (`vncviewer`) | `freerdp` (`xfreerdp`/`wlfreerdp`) |
-| Void Linux | `x11vnc` | `tigervnc` | `freerdp` |
-| Fedora | `x11vnc` | `tigervnc` | `freerdp` |
+| Distribution | Own desktops | Sound | RDP client | VNC viewer |
+|---|---|---|---|---|
+| Debian / Ubuntu | `xserver-xorg-video-dummy` | `pipewire-bin`, `libopus0` | `freerdp3-x11` | `tigervnc-viewer` |
+| Arch Linux | `xf86-video-dummy` | `pipewire`, `opus` | `freerdp` | `tigervnc` |
+| Void Linux | `xf86-video-dummy` | `pipewire`, `opus` | `freerdp` | `tigervnc` |
 
-Per-distribution commands, including SSH server and Tailscale, are in
-[docs/INSTALL-DISTROS.md](docs/INSTALL-DISTROS.md). Testing status per platform
-is in [docs/TESTING-STATUS.md](docs/TESTING-STATUS.md).
+`niruremote setup --run` installs whatever is missing with a visible sudo
+prompt. Per-distribution commands, including SSH server and Tailscale, are in
+[docs/INSTALL-DISTROS.md](docs/INSTALL-DISTROS.md); test status in
+[docs/TESTING-STATUS.md](docs/TESTING-STATUS.md).
 
 ## Installation
 
@@ -94,137 +108,190 @@ niruremote setup --run
 nirux extras update            # later, for the extras you selected
 ```
 
-In NIRUX, `nirux manual niruremote` opens the short tour in the NIRUX manual.
+In NIRUX, `nirux manual niruremote` opens the chapter in the NIRUX manual.
 
 ### Standalone
 
 ```sh
 git clone https://github.com/nirucon/niruremote
 cd niruremote
-./install.sh              # verified release binary into /usr/local/bin (uses sudo or doas)
+./install.sh              # verified release programs into /usr/local/bin (uses sudo or doas)
 ./install.sh --user       # into ~/.local/bin instead
 ./install.sh --prefix DIR # into DIR
 ./install.sh --build      # force a local cargo build
-niruremote setup          # check x11vnc and the viewer
-niruremote setup --run    # install them with a visible sudo/doas prompt
+niruremote setup --run    # install the system parts with a visible sudo/doas prompt
 ```
 
-The default install writes `/usr/local/bin/niruremote` and a
-`~/.local/bin/niruremote` symlink so NIRUX can detect it. With `--user`, a
-non-interactive SSH command must still find `niruremote` in its `PATH`. The
-installer installs only the binary: NIRUREMOTE never pipes `curl` into a shell,
-changes Tailscale ACLs, opens a firewall port or installs anything silently.
-
-Install it on **every** machine: hosts need the agent, clients the client.
+The installer puts three programs in one directory: `niruremote`,
+`niruremote-viewer` and `niruremote-desktop`, each checked against the
+release's `SHA256SUMS`, plus `~/.local/bin` symlinks so NIRUX can detect them.
+It never pipes `curl` into a shell, changes Tailscale ACLs, opens a firewall
+port or installs anything silently. Install it on **every** machine.
 
 ## Usage
 
-On the host (the machine you want to reach), nothing has to run:
-
 ```sh
-niruremote probe            # is there an X11 session? is x11vnc installed?
+niruremote peers --refresh          # Tailscale machines + verified readiness
+niruremote connect desktop          # the screen of the machine "desktop"
+niruremote connect desktop --kind desktop   # an own desktop there
+niruremote connect desktop --monitor 1      # only its second monitor
+niruremote send desktop report.pdf  # into ~/Downloads/niruremote on desktop
 ```
 
-On the client (the machine you sit at):
-
-```sh
-niruremote peers --refresh  # Tailscale machines + verified readiness
-niruremote connect desktop
-```
-
-`connect` checks the remote agent and X11 session over SSH, opens the VNC viewer
-on a private one-shot Unix socket, runs `ssh HOST niruremote stream` (which
-starts `x11vnc -inetd` on the SSH channel) and ends everything when the session
-ends. You do not need `enable` for `connect`. Details:
+`connect` checks the host over SSH (`niruremote probe --json`), then the viewer
+window runs `ssh HOST niruremote serve --stdio` and shows the stream. Closing
+the window ends the session. Details:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Viewer keys
+
+While the viewer has focus it grabs the keyboard, so shortcuts such as
+Super+Enter or Alt+Tab act on the remote desktop. The viewer's own keys all
+use **Ctrl+Alt+Shift**, which no NIRUX binding uses:
+
+| Key | Action |
+|---|---|
+| Ctrl+Alt+Shift+Escape | Release the keyboard to the local desktop (press again to grab) |
+| Ctrl+Alt+Shift+S | Link-health overlay: round trip, fps, kbit/s, codec |
+| Ctrl+Alt+Shift+F | Full screen |
+| Ctrl+Alt+Shift+A | Sound on or off |
+| Ctrl+Alt+Shift+X | Cancel file transfers |
+| Ctrl+Alt+Shift+Q | Disconnect |
+| Super+Escape | Lock **this** machine (never sent to the host) |
+
+Keys are sent as key positions (X keycodes): both machines should use the same
+keyboard layout, which is the case across a NIRUX fleet.
 
 ### Commands
 
 ```text
-niruremote probe [--json]              inspect the local agent
-niruremote status [--json]             alias for probe
-niruremote enable                      password-protected loopback listener for
-                                       manual Windows/macOS tunnels
-niruremote disable                     stop the listener and end live sessions
-niruremote stream                      serve one session on stdin/stdout
-                                       (run by connect over SSH)
-niruremote setup [--run]               check/install x11vnc and a VNC viewer
 niruremote peers [--json] [--refresh] [--timeout N]
-niruremote connect MACHINE [--print] [--timeout N]
-niruremote doctor                      local diagnostics
+niruremote connect TARGET [--kind screen|desktop] [--monitor N|NAME|all]
+                   [--protocol nirux|rdp|vnc|ssh] [--audio on|off]
+                   [--view-only] [--print] [--timeout N]
+niruremote connections [--json]
+niruremote connections add --name N --target HOST [--protocol P] [--kind K]
+                   [--group G] [--option key=value]... [--password-stdin]
+niruremote connections edit ID [...] [--password-stdin | --forget-password]
+niruremote connections remove ID
+niruremote sessions [--json] [--watch --json]
+niruremote disconnect ID|all
+niruremote send TARGET FILE...
+niruremote host sessions [--json]       who is connected to this machine
+niruremote host disconnect ID|all
+niruremote setup [--run]                check/install the system parts
+niruremote doctor                       local diagnostics (GPU codecs, sound, desktops)
+niruremote probe [--json]               inspect the local agent
+niruremote serve --stdio                serve one session (run by the viewer over SSH)
+niruremote gate                         forced command for a dedicated SSH key
+niruremote stream                       0.2 compatibility: x11vnc on stdin/stdout
+niruremote enable | disable             0.2 manual-tunnel listener
 niruremote version
 ```
 
-`--timeout` bounds the SSH probe (1 to 30 seconds, default 3). `--print` shows the
-planned SSH/VNC/RDP path without starting a session.
+`TARGET` is a Tailscale machine name or IP, or the id or name of a saved
+connection. Without `--protocol` the protocol follows the machine: NIRUX for
+Linux, RDP for Windows, VNC for macOS. `--print` shows the plan without
+connecting. All `--json` output is one JSON document on stdout; errors exit
+non-zero with one line on stderr. `sessions --watch --json` prints one JSON
+line per change (at most one per second, nothing while nothing changes).
 
 ### Peer states
 
+`peers --json` gives `[{"name","host","os","online","state","last_seen","kinds"}]`
+(plus `ip`, `detail`, `version`, `checked_at`). `kinds` lists what you can open:
+`screen`, `desktop`, `rdp`, `vnc`, `ssh`.
+
 | State | Meaning |
 |---|---|
-| `ready` | Verified: agent 0.2+, X11 session and x11vnc; connect any time |
-| `update-needed` | The machine runs NIRUREMOTE 0.1.x; update it there |
+| `ready` | NIRUREMOTE is installed and an X11 session is shared on request |
+| `locked` | Ready, but the screen is locked (you will see NIRULOCK) |
+| `no-session` | Nobody is logged in; an own desktop still works if `kinds` has `desktop` |
 | `not-installed` | SSH works but `niruremote` was not found remotely |
-| `backend-missing` | Agent installed but `x11vnc` is missing |
-| `no-session` | Agent installed but no active X11 desktop was found |
-| `unsupported-wayland` | Agent installed, but the session is Wayland |
-| `host-key-untrusted` | SSH host key is not in `known_hosts`; verify it first |
-| `ssh-denied` | SSH authentication failed |
-| `ssh-timeout` / `ssh-unavailable` / `unreachable` | SSH path failed |
-| `offline` | Tailscale reports the peer offline; last-known state is kept |
-| `client-ready` | Windows/macOS target is reachable and a local client exists |
-| `no-local-client` | Target is reachable but the local RDP/VNC client is missing |
-| `unsupported` | Mobile/other peer, not a desktop host |
+| `update-needed` | The host runs a NIRUREMOTE that is too old |
+| `ssh-denied` | SSH failed: host key not trusted, key refused or no route (see `detail`) |
+| `offline` | Tailscale reports the peer offline |
+| `unsupported-wayland` | The session is Wayland; use its built-in RDP with `--protocol rdp` |
+| `rdp` / `vnc` | Windows / macOS host, opened with RDP / VNC |
+| `unsupported` | A phone or other non-desktop peer |
+| `unknown` | Online but not checked yet |
 
-The detail column adds `screen locked (nirulock)`, active sessions and an
-enabled manual-tunnel listener when they apply. Without `--refresh`, `peers`
-reads the cache; with `--refresh` it probes online peers in parallel. Offline
-peers are never probed.
+### Saved connections
 
-### Windows and macOS
+`~/.config/niruremote/connections.toml` (0600) holds named targets for every
+protocol:
 
-Windows (RDP) and macOS (Screen Sharing/VNC) are supported as **targets** when
-their own remote service is enabled; NIRUREMOTE never configures them. Connecting
-**from** Windows or macOS to a NIRUX host uses `niruremote enable` and an SSH
-tunnel. Step-by-step setup for all of this is in
-[docs/WINDOWS-MACOS.md](docs/WINDOWS-MACOS.md).
+```toml
+[[connection]]
+id = "work-pc"
+name = "Work PC"
+group = "Work"
+target = "workpc.tailnet.ts.net"
+protocol = "rdp"          # nirux | rdp | vnc | ssh
+kind = "screen"           # screen | desktop (desktop only for nirux)
+[connection.options]
+user = "nicklas"
+domain = "OFFICE"
+```
+
+Passwords for RDP and VNC are stored only in the login keyring through the
+Secret Service (`niruremote connections add ... --password-stdin`). NIRUREMOTE
+never unlocks the keyring and never causes a prompt: when it is locked the
+client asks for the password itself. Passwords never appear in a command line:
+FreeRDP reads it on standard input and TigerVNC from a 0600 file that is
+removed again.
 
 ### Own desktop
 
 A connection of kind `desktop` opens a private NIRUX desktop on the host
 instead of its screen: NIRUWM on its own headless X server, in the size of
-your viewer window, invisible on the host's monitors and available when
-nobody is logged in there. It keeps running when you disconnect and you get
-it back with its windows on the next connection, like tmux. It locks when you
-leave (NIRULOCK) and stops after 24 idle hours. The host program is
-`niruremote-desktop`; the host needs the Xorg dummy driver
-(`xserver-xorg-video-dummy` or `xf86-video-dummy`). Details, commands and the
-JSON contract: [docs/DESKTOP.md](docs/DESKTOP.md).
+your viewer window (it follows when you resize), invisible on the host's
+monitors and available when nobody is logged in there. It keeps running when
+you disconnect and you get it back with its windows on the next connection,
+like tmux. It locks when you leave (NIRULOCK) and stops after 24 idle hours.
+Sound is on by default. Details: [docs/DESKTOP.md](docs/DESKTOP.md).
+
+### Windows, macOS and Wayland hosts
+
+Windows (Remote Desktop), GNOME/KDE on Wayland (their built-in remote desktop)
+and macOS (Screen Sharing) are reached with RDP and VNC when those services are
+enabled; NIRUREMOTE never configures them. Setup:
+[docs/WINDOWS-MACOS.md](docs/WINDOWS-MACOS.md).
 
 ## Configuration
 
-There is no configuration file. What matters is SSH: set up key-based login from
-the client to every Linux host, against the Tailscale DNS name that
-`niruremote peers` shows, and verify the host key once in a terminal:
+What matters is SSH: set up key-based login from the client to every Linux
+host, against the Tailscale DNS name that `niruremote peers` shows, and verify
+the host key once in a terminal:
 
 ```sh
 ssh-copy-id user@desktop.tailnet.ts.net
 ssh user@desktop.tailnet.ts.net niruremote probe --json
 ```
 
-A passphrase-protected key must be loaded in an agent. NIRUREMOTE looks for a
-working one itself (`SSH_AUTH_SOCK`, then `gcr/ssh`, `openssh_agent`,
-`keyring/ssh` and `ssh-agent`). The full guide is in [docs/SSH.md](docs/SSH.md).
+A passphrase-protected key must be loaded in an agent; NIRUREMOTE finds a
+working one itself. To give NIRUREMOTE a key that can do nothing else, add it
+on the host with a forced command:
+
+```text
+command="niruremote gate",restrict ssh-ed25519 AAAA... niruremote
+```
+
+`niruremote gate` runs only `probe --json`, `serve --stdio` and `stream`. The
+full guide is in [docs/SSH.md](docs/SSH.md).
 
 ## Files and paths
 
 | Path | Purpose |
 |---|---|
-| `/usr/local/bin/niruremote` | Program (default install) |
-| `~/.local/bin/niruremote` | Symlink for NIRUX, or the program with `--user` |
+| `/usr/local/bin/niruremote`, `niruremote-viewer`, `niruremote-desktop` | Programs (default install) |
+| `~/.local/bin/niruremote*` | Symlinks for NIRUX, or the programs with `--user` |
+| `~/.config/niruremote/connections.toml` | Saved connections (0600) |
+| `~/.config/niruremote/desktop.toml` | Own desktop settings (optional) |
 | `${XDG_CACHE_HOME:-~/.cache}/niruremote/peers.json` | Peer cache |
-| `${XDG_STATE_HOME:-~/.local/state}/niruremote/` | State (`enable` listener, sessions) |
-| `$XDG_RUNTIME_DIR/niruremote/` | Viewer sockets and session records |
+| `${XDG_STATE_HOME:-~/.local/state}/niruremote/` | State and log |
+| `$XDG_RUNTIME_DIR/niruremote/` | Session records (`session-PID.json` host, `client-PID.json` viewer) |
+| `~/Downloads/niruremote/` | Files received on a host |
 
 Directories are `0700`, files `0600`.
 
@@ -234,73 +301,72 @@ Directories are `0700`, files `0600`.
 niruremote doctor
 niruremote probe --json
 niruremote peers --refresh --timeout 5
+niruremote connect HOST --print
 ```
 
-- **`no-session`**: nobody is logged in to an X11 desktop on the host. Log in at
-  the machine first.
-- **`backend-missing`**: install `x11vnc` on the host.
-- **`host-key-untrusted`**: run `ssh HOST` once in a terminal and verify the
-  fingerprint. NIRUREMOTE never accepts a new key automatically.
-- **`ssh-denied`**: unlock the SSH key or add it to the remote `authorized_keys`.
-- **`not-installed`**: install NIRUREMOTE in `/usr/local/bin` on the host so a
-  non-interactive SSH command can find it.
-- **`update-needed`**: the host runs 0.1.x; update it there
-  (`nirux extras update` or `./install.sh`).
-- **Locked screen**: you see NIRULOCK; type the account password in the viewer,
-  exactly as at the machine.
-- **Viewer missing**: install `tigervnc-viewer` (Debian) or `tigervnc`
-  (Arch/Void) on the client.
-- **Black screen**: the host display may be off, the lid closed or the session
-  on another VT. Wake the display and try again.
-- **RDP/VNC target unreachable**: see [docs/WINDOWS-MACOS.md](docs/WINDOWS-MACOS.md).
-
-Known limits in 0.2.0: Linux/X11 hosts only (Wayland is reported, not
-supported); `enable` does not survive logout or reboot; no audio, file transfer,
-printer/USB redirection or monitor picker (use NIRUSHARE for files); an active
-session costs about 1.5 % of one core for x11vnc's polling, nothing when idle;
-the NIRU Launcher view is specified in [docs/LAUNCHER.md](docs/LAUNCHER.md) but
-not shipped yet ([ROADMAP.md](ROADMAP.md)).
+- **`no-session`**: nobody is logged in to an X11 desktop on the host. Log in
+  there, or use `--kind desktop`.
+- **`ssh-denied`**: see `detail`. For an untrusted host key run `ssh HOST` once
+  in a terminal and verify the fingerprint; NIRUREMOTE never accepts a new key
+  automatically. Otherwise unlock the SSH key or add it on the host.
+- **`not-installed`**: install NIRUREMOTE in `/usr/local/bin` on the host.
+- **Locked screen**: you see NIRULOCK; type the account password in the viewer.
+- **Choppy or blurry picture**: open the overlay (Ctrl+Alt+Shift+S). A thin or
+  slow link lowers frame rate and quality first; text sharpens when it stops
+  moving. `niruremote doctor` shows whether the GPU codec is used.
+- **No sound**: install `pw-cat` and `libopus` on the host (`niruremote setup`),
+  and press Ctrl+Alt+Shift+A for screens.
+- **Black screen**: the host display may be off or the session on another VT.
 
 ## Uninstall
 
-With NIRUX: `nirux extras uninstall niruremote` runs the uninstaller below from the pinned release (add `--purge` to pass it on).
+With NIRUX: `nirux extras uninstall niruremote` runs the uninstaller below from
+the pinned release (add `--purge` to pass it on).
 
 ```sh
-./uninstall.sh            # remove /usr/local/bin/niruremote and the symlink
-./uninstall.sh --user     # remove ~/.local/bin/niruremote
+./uninstall.sh            # stop own desktops, remove the three programs and symlinks
+./uninstall.sh --user     # remove them from ~/.local/bin
 ./uninstall.sh --purge    # also remove the state and cache directories
 ```
 
 ## Building from source
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build --release --locked
-./tests/smoke-local.sh    # full Linux path with fake x11vnc, SSH and viewer
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --locked --workspace
+./tests/smoke-local.sh    # 0.2 path with fake x11vnc, SSH and viewer
+./tests/e2e-ssh.sh        # protocol v2 over a real SSH in a private namespace
+./tests/e2e-ssh.sh --delay 300 --rate 1500   # with 600 ms round trip, 1.5 Mbit/s
+./tests/e2e-desktop.sh    # own desktop: sound, resize, detach, re-attach
 ```
 
-`rust-version` is 1.85 (Debian 13's rustc); CI builds and tests on it.
-Environment overrides for tests and debugging:
+The end-to-end tests run a private sshd, Xvfb displays (:600, :601) and a
+`tc netem` qdisc inside a user and network namespace (`unshare`), so they
+touch no real interface, display or SSH setup, and print CPU, wake-ups,
+kbit/s and latency. `rust-version` is 1.85. Environment overrides for tests
+and debugging:
 
 ```text
-NIRUREMOTE_STATE_DIR   state directory
-NIRUREMOTE_CACHE_DIR   peer cache directory
-NIRUREMOTE_DISPLAY     force an X11 display
-NIRUREMOTE_XAUTHORITY  force an Xauthority file
-NIRUREMOTE_X11VNC      force the x11vnc binary (fake backend in tests)
-NIRUREMOTE_SSH         force the ssh binary (fake SSH in tests)
-NIRUREMOTE_VIEWER      force the local VNC viewer
-NIRUREMOTE_TAILSCALE   force the tailscale binary
-NIRUREMOTE_RUNTIME_DIR runtime directory (sockets, session records)
-NIRUREMOTE_IDLE_SECS   dead-path watchdog, 2-600 s (default 30)
-NIRUREMOTE_NOTIFY=off  no desktop notifications from `stream`
+NIRUREMOTE_STATE_DIR      state directory
+NIRUREMOTE_CACHE_DIR      peer cache directory
+NIRUREMOTE_RUNTIME_DIR    runtime directory (session records)
+NIRUREMOTE_DISPLAY        force an X11 display on the host
+NIRUREMOTE_XAUTHORITY     force an Xauthority file
+NIRUREMOTE_SSH            force the ssh binary
+NIRUREMOTE_TAILSCALE      force the tailscale binary
+NIRUREMOTE_ENCODER=software / NIRUREMOTE_DECODER=software   never use VA-API
+NIRUREMOTE_VAAPI_DEVICE   VA-API render node (name or path)
+NIRUREMOTE_MAX_KBPS       upper bound for the video bitrate
+NIRUREMOTE_CLIPBOARD=off  no clipboard sharing
+NIRUREMOTE_IDLE_SECS      dead-path watchdog, 2-600 s (default 30)
+NIRUREMOTE_NOTIFY=off     no desktop notifications on the host
+NIRUREMOTE_TRACE=1        viewer: print capture-to-screen latency per frame
+NIRUREMOTE_TRACE_FILE     host: append rate-control statistics to this file
+NIRUREMOTE_AUDIO_OUT      viewer: write received sound to a file (tests)
+NIRUREMOTE_DESKTOP_BIN    force the niruremote-desktop binary
 ```
-
-The own-desktop crate builds with `cargo build --release -p niruremote-desktop`
-(or `--workspace`); `desktop/tests/desktop-e2e.sh` tests it on a real host in
-private X displays (see [docs/DESKTOP.md](docs/DESKTOP.md)).
 
 More: [specification](SPECIFICATION.md), [security policy](SECURITY.md),
 [release checklist](docs/RELEASE.md), [acceptance](docs/ACCEPTANCE.md),
@@ -308,7 +374,7 @@ More: [specification](SPECIFICATION.md), [security policy](SECURITY.md),
 
 ## Status, disclaimer and how it's made
 
-**Status: alpha.** Linux-to-Linux sessions over Tailscale are tested on real Debian, Arch and Void machines; Windows and macOS targets are documented but not yet tested against real machines, and the launcher integration is still to come.
+**Status: alpha.** Protocol v2 sessions are tested between real Debian and Void machines over Tailscale and in private test sessions; Windows, macOS and Wayland hosts are documented but not yet tested against real machines.
 
 NIRUX and every niru* project are made by me, Nicklas Rudolfsson
 ([@nirucon](https://github.com/nirucon)), for me. They are tailored to my own

@@ -1,6 +1,7 @@
 # NIRUREMOTE specification
 
-This document is the behavior contract for 0.2.x. UI labels and exact CLI
+This document is the behavior contract for 0.3.x (sections 1 to 11 describe
+the 0.2 paths that stay as the fallback; 12 to 14 are new in 0.3.0). UI labels and exact CLI
 arguments may evolve, but the safety and truthfulness rules must not.
 
 ## 1. Scope
@@ -20,10 +21,14 @@ Deliver:
 8. A peer cache with timestamps and bounded parallel refresh.
 9. Install, diagnostics, documentation and local smoke tests.
 
-Not in 0.2.x:
+Added in 0.3.x: protocol v2 with the native viewer (section 13), own
+desktops (section 12), monitor selection, sound, clipboard and file
+transfer, saved connections and the client CLI contract (section 14).
 
-- Wayland host capture.
-- Audio, file transfer, printer/USB redirection, multi-monitor selection.
+Not in 0.3.x:
+
+- Wayland host capture (Wayland hosts are reached with their built-in RDP).
+- Printer/USB redirection.
 - Remote installation on Windows or macOS.
 - A persistent user service across reboot/logout.
 - Public exposure, Tailscale Funnel, or any relay.
@@ -165,7 +170,10 @@ The Xauthority candidates are `NIRUREMOTE_XAUTHORITY`, `XAUTHORITY`,
 - Kept only to answer 0.1.x clients: returns `state: upgrade-required` and
   exits 1. 0.2.0 never starts an unauthenticated listener.
 
-## 7. Connection flow (Linux/X11)
+## 7. Connection flow (Linux/X11, 0.2 hosts)
+
+Since 0.3.0 this path is used only when the probe shows a host without
+protocol v2 (`supported_modes` lacks `v2`); see section 13.
 
 1. Resolve the peer by Tailscale host, short name, DNS name or IP.
 2. Probe the remote agent. Refuse with a specific error for `backend-missing`,
@@ -290,3 +298,148 @@ The full description is [docs/DESKTOP.md](docs/DESKTOP.md). Requirements:
   command. A removed runtime directory (logout without linger) stops the
   desktop.
 - The host is notified at start, attach and stop.
+
+## 13. Protocol v2 (0.3.0)
+
+### Transport
+
+The viewer starts exactly `ssh [hardened options] -- HOST niruremote serve
+--stdio` (keepalive 5 s x 3). The host side's standard input and output are
+the link; its standard error goes to the SSH channel's stderr and is shown as
+the error text. `serve` refuses to run without `--stdio`. Nothing listens.
+
+### Version negotiation
+
+- Client to host: `"NRP\x02"` + min version (u16 LE) + max version (u16 LE).
+- Host to client: `"NRP\x02"` + chosen version (u16 LE), 0 when there is no
+  common version (then the host closes).
+- The client skips up to 64 KiB of noise (for example a login banner) before
+  the host's magic.
+- Version 2 is the only one so far. A 0.2 host has no `serve`; the client
+  never sends the preamble to it because the probe (`supported_modes` without
+  `v2`) already chose the x11vnc path.
+
+### Framing
+
+Every message is `channel:u8 kind:u8 length:u32 LE payload` with at most
+32 MiB of payload. Control messages are JSON; hot paths are binary (little
+endian).
+
+| Channel | Number | Content | Send priority |
+|---|---|---|---|
+| control | 0 | hello, welcome, status, settings, error, bye, ping/pong, resize, focus, key request | 0 (first) |
+| video | 1 | config, H.264 frame, lossless refine, ack | 3 |
+| input | 2 | key (X keycode), button, motion, release-all | 0 |
+| cursor | 3 | shape (ARGB), position | 0 |
+| audio | 4 | config, Opus packet | 1 |
+| clipboard | 5 | offer, data (text or PNG) | 2 |
+| files | 6 | offer, chunk, progress, result, cancel | 4 (last) |
+| stats | 7 | host statistics once per second while active | 2 |
+
+One writer thread per side sends the most urgent queued frame first, so input
+and cursor never wait behind video or files.
+
+### Session start
+
+1. Client: `hello` {client_version, kind (`screen`, `desktop` or `files`),
+   monitor, codecs, size (window size in pixels), audio, client_name}.
+2. Host: opens the target (the logged-in X11 session, or for `desktop` an own
+   desktop through `niruremote-desktop start --attach`), then `welcome`
+   {host_version, hostname, kind, width, height, monitors, codec, encoder,
+   audio, locker, session_id, resizable} and a video `config`.
+3. A `hello` of kind `files` gets no video: it is the channel used by
+   `niruremote send`.
+
+### Video
+
+- Capture: XDamage (ReportLevel NonEmpty) tells which regions changed; the
+  host copies only those with MIT-SHM. No damage means no capture, no encode
+  and no wake-up.
+- Every frame carries {id, flags (key), captured_ms, dirty rectangles, H.264
+  access unit}. The encoder is VA-API (first render node with H.264 encode)
+  or OpenH264; the decoder likewise, falling back to software for the rest of
+  the session on a decode error (the viewer then asks for a key frame).
+- Refinement: the screen is a grid of 64x64 tiles. A tile that has not
+  changed for 350 ms after a lossy frame is sent again losslessly (left delta
+  filter, zstd) and the viewer overwrites those pixels exactly.
+- 4:4:4: no fleet GPU encodes H.264 4:4:4 (libva has no such profile), so the
+  lossless refinement provides exact colour on still content instead.
+- The viewer acknowledges every frame and refine id with the bytes and the
+  time it waited in the viewer (`hold_us`).
+
+### Rate control
+
+The host keeps the bytes in flight within about one bandwidth-delay product
+(`base_rtt * target * 1.2 + 1.5 frames`). Base RTT is the smallest frame
+round trip of the last 10 s (minus viewer hold time). When round trips grow
+by more than `0.15 * base + 30 ms` plus the frame's serialization time, the
+target drops to 85 % (and to 90 % of the measured delivery rate when the
+window was full). When there is demand and no queueing it grows by 5 % +
+10 kbit/s at most once per `max(base RTT, 250 ms)`. Frame rate follows the
+target (about 40 kbit per frame, more frames when they are small), 4 to 30
+fps. Frames that cannot be sent are not queued: damage accumulates and the
+next frame carries the newest picture.
+
+### Input, cursor, lock
+
+- Input is injected with XTEST as X keycodes and buttons; keys the session
+  pressed are released when it ends. `--view-only` sends none.
+- The cursor is not in the video: the host sends its shape (XFixes) and
+  position (XInput2 raw motion, then QueryPointer); the viewer draws it.
+- A locked screen stays locked: the stream shows NIRULOCK and only the account
+  password typed in the viewer unlocks it. `status` messages tell the viewer
+  when the lock state changes.
+
+### Sound, clipboard, files
+
+- Sound: `pw-cat --record` of the default sink's monitor (an own desktop's
+  private PipeWire for `desktop`), Opus 96 kbit/s in 20 ms packets, silence
+  skipped; played with `pw-cat --playback`, at most 250 ms buffered.
+- Clipboard: a host change is offered only while the viewer has focus (or on
+  the next focus); the viewer sends its clipboard on focus. Text and PNG, up
+  to 16 MiB. Content whose targets include `x-kde-passwordManagerHint` (or
+  the other password manager hints) is never sent in either direction.
+- Files: `offer` {id, name, size}, 64 KiB chunks within a 512 KiB window,
+  `progress` and `result`. The host writes `NAME.part` in
+  `~/Downloads/niruremote/` (or `XDG_DOWNLOAD_DIR/niruremote`), checks free
+  space, never overwrites (`NAME (2)`), renames when complete and notifies.
+  Cancel removes the partial file.
+
+### End of session
+
+The session ends on `bye`, when the viewer closes, on SIGTERM
+(`host disconnect`), when the link fails, or after `NIRUREMOTE_IDLE_SECS`
+(default 30 s) without any byte from the viewer (it pings every 10 s). The
+host then releases input, stops sound and clipboard, detaches an own desktop,
+removes its session record and notifies.
+
+## 14. Client CLI contract (0.3.0)
+
+All `--json` output is one JSON document on stdout; errors exit non-zero with
+one line on stderr.
+
+- `peers [--refresh] --json`: `[{"name","host","os","online","state",
+  "last_seen","kinds"}]` plus `ip`, `detail`, `version`, `checked_at`.
+  `state` is one of `ready`, `locked`, `no-session`, `not-installed`,
+  `update-needed`, `ssh-denied`, `offline`, `unsupported-wayland`, `rdp`,
+  `vnc`, and also `unsupported` (phones) and `unknown` (online, not checked
+  yet). Peers never checked or back online are probed even without
+  `--refresh`.
+- `connections --json`: `[{"id","name","group","target","protocol","kind",
+  "options"}]` from `~/.config/niruremote/connections.toml` (0600);
+  `connections add|edit|remove` for scripts.
+- `connect TARGET [--kind screen|desktop] [--monitor N|all]
+  [--protocol nirux|rdp|vnc|ssh]` starts a session window. For NIRUX the
+  process becomes the viewer (`niruremote-viewer`, class `niruremote-viewer`,
+  title `NAME (kind)`).
+- `sessions --json`: `[{"id","target","kind","protocol","started","stats":
+  {"rtt_ms","fps","kbps","codec","loss"}}]` (plus `pid`, `name`).
+  `sessions --watch --json` prints one line per change, at most one per
+  second, nothing while nothing changes (inotify on the runtime directory and
+  pidfds of the viewers, no polling).
+- `disconnect ID|all`.
+- `host sessions --json`: sessions served by this machine
+  `[{"id","pid","from","client","kind","protocol","started","monitor",
+  "desktop","size","attached"}]`, including own desktops that are detached
+  (`pid` 0, `attached` false).
+- `host disconnect ID|all` ends client connections (own desktops keep running).

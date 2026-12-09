@@ -44,7 +44,9 @@ existing SSH agent/key configuration. A locked key or missing key is reported as
 ## Agent privileges
 
 The agent runs as the logged-in user. It does not use root, PolicyKit or a
-setuid helper. x11vnc runs as the same user and uses that user's Xauthority.
+setuid helper. `serve` (protocol v2) and, for 0.2 clients, x11vnc run as the
+same user and use that user's Xauthority. Input is injected with XTEST into
+that user's own display only.
 The agent refuses to attach when it cannot prove the X display belongs to the
 current user.
 
@@ -52,9 +54,20 @@ current user.
 
 - The lock screen is not bypassed. A remote viewer sees the lock screen if the
   session is locked.
-- The agent never unlocks the session, reads the clipboard, logs keystrokes or
-  stores screen content.
-- x11vnc logs contain connection metadata and errors, not screen pixels.
+- The agent never unlocks the session, logs keystrokes or stores screen
+  content. Logs hold connection metadata and errors, never pixels, clipboard
+  content, file names' contents or passwords.
+- Clipboard: the host forwards a clipboard change only while the viewer has
+  focus (a change while unfocused is sent at the next focus), and the viewer
+  sends its own clipboard only when it gets focus. Content offered with a
+  password manager hint (`x-kde-passwordManagerHint`, also `-secret`
+  variants, as set by KeePassXC, Bitwarden and KDE Klipper aware apps) is
+  never read or sent in either direction. `NIRUREMOTE_CLIPBOARD=off` turns
+  sharing off on that end.
+- Files: received files go only to `~/Downloads/niruremote/` (names are
+  reduced to a safe base name, existing files are never overwritten, a
+  partial file is removed on cancel or error) and the host gets a
+  notification for each file.
 - A desktop notification (notify-send/NIRUNOTIFY) announces session start and
   end; a NIRUBAR indicator is still planned.
 - Verified natively on 0.2.0: connecting to a session locked by NIRULOCK shows
@@ -81,14 +94,43 @@ current user.
 
 ## Enablement
 
-- `connect` is temporary: x11vnc lives inside the SSH channel and stops when
-  the channel closes, the client is killed, or the path goes quiet for 30 s.
+- `connect` is temporary: `serve` (or x11vnc for 0.2 clients) lives inside
+  the SSH channel and stops when the channel closes, the client is killed, or
+  the path goes quiet for 30 s.
 - `enable` is the explicit opt-in that leaves a password-protected loopback
   listener running.
 - `disable` stops it and ends live sessions. Logout/reboot also stops it.
 - The person at the machine gets a desktop notification when a session starts
   and ends, and `niruremote probe` shows live sessions.
 - There is no default-on listener after installation.
+
+## Saved connections and passwords
+
+- `connections.toml` is 0600 and holds no secrets. Targets and options are
+  validated (no option-looking hosts or users, no shell metacharacters).
+- RDP and VNC passwords are stored only in the login keyring through the
+  Secret Service, with the attributes `application=niruremote` and
+  `connection=ID`. NIRUREMOTE never unlocks a keyring and never causes a
+  prompt: a locked keyring is an error and the client asks for the password
+  itself. The D-Bus client is a small built-in one using a plain session on
+  the user's own bus.
+- Passwords never appear in argv, the environment or logs: FreeRDP reads it on
+  standard input (`/from-stdin`), TigerVNC from an obfuscated 0600 file in the
+  runtime directory that is removed when the viewer has started or ended.
+- `--password-stdin` is the only way to give a password on the command line.
+
+## Restricted SSH key
+
+`niruremote gate` is a forced command for a dedicated key:
+
+```text
+command="niruremote gate",restrict ssh-ed25519 AAAA... niruremote
+```
+
+It reads `SSH_ORIGINAL_COMMAND` and runs only `niruremote probe --json`,
+`niruremote serve --stdio` or `niruremote stream`, matched word by word with
+no shell, globbing or extra arguments. With `restrict` the key gets no PTY,
+forwarding or agent.
 
 ## What is not exposed
 

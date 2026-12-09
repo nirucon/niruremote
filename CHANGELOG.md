@@ -2,6 +2,37 @@
 
 ## Unreleased (0.3.0)
 
+- **Protocol v2 and the native viewer.** Between NIRUX machines `connect`
+  now opens `niruremote-viewer`, which runs `ssh HOST niruremote serve
+  --stdio`: one SSH channel carries video, input, cursor, sound, clipboard,
+  files and statistics. No x11vnc and no VNC viewer are needed; a host that
+  still runs 0.2 is reached through the old x11vnc path automatically.
+- **Video**: XDamage + MIT-SHM capture of changed regions only (a still screen
+  costs no CPU and almost no wake-ups), H.264 with VA-API on Intel and AMD GPUs
+  or OpenH264 in software, lossless refinement of areas that stop changing,
+  one monitor or all (`--monitor`), rate and frame rate adapted to the measured
+  round trip and delivery rate.
+- **Viewer**: scales to the window and HiDPI, grabs the keyboard while focused
+  (Ctrl+Alt+Shift+Escape releases it; Ctrl+Alt+Shift+S/F/A/X/Q for overlay,
+  full screen, sound, cancel files, disconnect; Super+Escape always locks this
+  machine), draws the remote cursor locally.
+- **Sound** (PipeWire, Opus), **clipboard** both ways while focused (never
+  content marked by a password manager), **files** by drag and drop or
+  `niruremote send` into `~/Downloads/niruremote/`.
+- **CLI contract** for NIRU Launcher and NIRUBAR: `peers --json` in the new
+  format (states `ready`, `locked`, `no-session`, `ssh-denied`, `rdp`, `vnc`,
+  and more; `kinds` per peer), `connections`, `sessions [--watch] --json`,
+  `disconnect`, `host sessions --json` (with own desktops), `host disconnect`.
+- **Saved connections** in `connections.toml`, RDP/VNC passwords in the login
+  keyring (Secret Service, never a prompt, never in argv); RDP for Windows and
+  GNOME/KDE Wayland hosts, VNC for macOS, SSH opens NIRUTERM.
+- `niruremote gate`: forced command for a key that may only run NIRUREMOTE.
+- `setup` installs the Xorg dummy driver, PipeWire tools, libopus, FreeRDP and
+  TigerVNC as needed; `doctor` shows GPU codecs, sound and own desktops.
+- Releases are now glibc builds (Ubuntu 22.04) with three programs
+  (`niruremote`, `niruremote-viewer`, `niruremote-desktop`), all in
+  `SHA256SUMS`; libva and libopus are loaded at run time.
+
 - **Own desktop** (`niruremote-desktop`, crate `desktop/`): a private
   headless NIRUX desktop on the host for kind `desktop` connections. Xorg
   with the dummy driver (RANDR resize to the viewer, Xvfb fixed-size
@@ -10,7 +41,7 @@
   tmux, NIRULOCK on detach, idle stop after 24 h, host notifications, and a
   stop that leaves nothing behind. See [docs/DESKTOP.md](docs/DESKTOP.md).
 
-## 0.2.0 — 2026-11-05
+## 0.2.0: 2026-11-05
 
 Security and reliability release after the [0.2 review](docs/REVIEW-0.2.md).
 Both ends must run 0.2.0: a 0.1.x host shows `update-needed`, and a 0.1.x
@@ -48,7 +79,7 @@ client is told to update.
 - Stale runtime files of a killed client are removed on the next `connect`.
 - `ensure` remains only to answer 0.1.x clients with `upgrade-required`.
 
-## 0.1.6 — 2026-11-03
+## 0.1.6: 2026-11-03
 
 - Removed personal host names, Tailscale names, IPs and user identifiers from
   the public README, launcher examples, specification and tests.
@@ -56,7 +87,7 @@ client is told to update.
   examples. The live-verification note names only Debian 13.
 - No functional change to the agent, SSH tunnel or viewer.
 
-## 0.1.5 — 2026-11-03
+## 0.1.5: 2026-11-03
 
 - Detect a working SSH agent automatically. If `SSH_AUTH_SOCK` points at an
   empty agent, try `gcr/ssh`, `openssh_agent`, `keyring/ssh` and `ssh-agent`,
@@ -64,13 +95,13 @@ client is told to update.
 - This fixes the common NIRUX/GNOME Keyring case where the session environment
   points at an empty `openssh_agent` while the unlocked key is in `gcr/ssh`.
 
-## 0.1.4 — 2026-11-02
+## 0.1.4: 2026-11-02
 
 - Find `x11vnc` and the VNC viewer in `/usr/sbin` even when it is not in the
   user PATH. This is required on Arch Linux, where both live in `/usr/sbin`.
 - Exit cleanly instead of panicking when stdout is a closed pipe.
 
-## 0.1.3 — 2026-11-02
+## 0.1.3: 2026-11-02
 
 - Debian, Arch and Void package plans are tested explicitly.
 - `setup --run` and the installers fall back to `doas` when `sudo` is absent.
@@ -78,7 +109,7 @@ client is told to update.
 - README now has step-by-step Debian/Ubuntu, Arch, Void, Windows RDP and macOS
   Screen Sharing instructions, plus Windows/macOS clients to a NIRUX host.
 
-## 0.1.2 — 2026-11-02
+## 0.1.2: 2026-11-02
 
 - Require a Running Tailscale backend before listing or connecting.
 - Treat an online peer with a cached offline state as "not checked yet".
@@ -88,14 +119,14 @@ client is told to update.
 - Verify `who` displays against an existing X socket.
 - Add `rust-version` metadata and a root security policy.
 
-## 0.1.1 — 2026-11-02
+## 0.1.1: 2026-11-02
 
 - The installer now prefers the verified static release binary on source
   installs, so a target does not need Rust. `--build` still forces a local
   build.
 - Release assets are statically linked x86_64 Linux binaries.
 
-## 0.1.0 — 2026-11-02
+## 0.1.0: 2026-11-02
 
 First working core.
 

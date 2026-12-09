@@ -86,7 +86,48 @@ the entry; a reinstall with a new node key gets a new entry. `checked_at` makes
 staleness visible. `peers` without `--refresh` is a local, fast operation;
 `--refresh` is the explicit network step.
 
-## Why x11vnc + SSH
+## Protocol v2 (0.3.0)
+
+```text
+client                                        host
+niruremote connect HOST
+  probe over SSH, then exec
+niruremote-viewer ── ssh HOST niruremote serve --stdio ── serve
+  net thread: frames -> decode ->                     X11 capture (XDamage + MIT-SHM)
+    framebuffer (dirty rects)                         tiles -> H.264 (VA-API | OpenH264)
+  UI thread: XRender scale of a shm pixmap             + lossless refine (zstd)
+  input, cursor, clipboard, DnD files  <── one SSH ──> XTEST, XFixes cursor, clipboard,
+  pw-cat playback                         channel     pw-cat capture -> Opus, files
+```
+
+| Module | Role |
+|---|---|
+| `proto.rs` | preamble, frames, messages |
+| `link.rs` | writer thread with per-priority queues |
+| `adapt.rs` | delay-based rate control (no timers) |
+| `capture.rs` | XDamage, MIT-SHM, XFixes cursor, XInput2 raw motion, RandR monitors |
+| `tiles.rs`, `lossless.rs` | which tiles to refine, and how |
+| `codec/` | OpenH264 (`soft.rs`), VA-API through libva loaded at run time (`vaapi.rs`, `h264parse.rs`) |
+| `serve.rs` | host session loop, records, `host sessions` |
+| `viewer_app.rs` | the viewer (`niruremote-viewer`) |
+| `audio.rs`, `clipboard.rs`, `files.rs`, `inject.rs` | the other channels |
+| `remote.rs` | `peers`, `connect` dispatch, `sessions`, `send`, `gate` |
+| `connections.rs`, `secrets.rs`, `targets.rs` | saved connections, Secret Service, RDP/VNC/SSH launchers |
+| `desktop.rs` | client of `niruremote-desktop` |
+
+Wake-ups: the host loop sleeps in one `poll` on the X connection and an
+eventfd, with a deadline only while something is pending (a frame interval,
+a refine, a stats second). A still screen produces no X event, so `serve`
+sleeps; the viewer sleeps on its X connection and eventfd the same way. Only
+the 10 s ping and, with sound on, 50 audio reads per second remain.
+
+Why OpenH264 for software: it is BSD licensed, small, built from source into
+the binary (no runtime dependency), and fast enough for 1080p at modest frame
+rates; x264 would mean shipping or loading GPL libx264 or libavcodec. Since
+still areas are refined losslessly, the codec only has to carry motion. Why
+VA-API through `libloading`: one binary for hosts with and without a GPU.
+
+## Why x11vnc + SSH (0.2, still the fallback)
 
 - NIRUX is X11. x11vnc attaches to the existing session rather than creating a
   new login.
