@@ -9,6 +9,7 @@
 //! `vaapi` or `software`): VA-API when the driver offers H.264 for the
 //! job, else OpenH264 compiled into the binary.
 
+pub mod h264parse;
 pub mod soft;
 pub mod vaapi;
 
