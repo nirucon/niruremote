@@ -76,6 +76,17 @@ fn command_args(
 
 pub const REMOTE_PROBE: &[&str] = &["niruremote", "probe", "--json"];
 pub const REMOTE_STREAM: &[&str] = &["niruremote", "stream"];
+pub const REMOTE_SERVE: &[&str] = &["niruremote", "serve", "--stdio"];
+
+/// `ssh HOST niruremote serve --stdio`: protocol v2 over this SSH channel.
+pub fn serve_command(host: &str, timeout: Duration) -> Result<Command, SshError> {
+    if !crate::util::is_valid_host(host) {
+        return Err(SshError::new("invalid-host", "invalid SSH host name"));
+    }
+    let mut command = Command::new(ssh_bin());
+    command.args(command_args(host, timeout, 5, 3, REMOTE_SERVE));
+    Ok(command)
+}
 
 /// `ssh HOST niruremote stream`: the remote desktop travels over this SSH
 /// channel's stdin/stdout. Keepalives end it within ~15 s of a dead path.

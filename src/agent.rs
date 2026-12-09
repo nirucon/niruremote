@@ -364,7 +364,7 @@ fn idle_limit() -> Duration {
     Duration::from_secs(seconds)
 }
 
-fn ssh_source() -> String {
+pub fn ssh_source() -> String {
     std::env::var("SSH_CLIENT")
         .ok()
         .and_then(|value| value.split_whitespace().next().map(sanitize))
@@ -373,7 +373,7 @@ fn ssh_source() -> String {
 
 /// Best-effort desktop notification so the person at the machine sees that a
 /// remote session started or ended. Bounded; failures are ignored.
-fn notify(body: &str) {
+pub fn notify(body: &str) {
     if std::env::var("NIRUREMOTE_NOTIFY").is_ok_and(|value| value == "off") {
         return;
     }
@@ -406,7 +406,7 @@ fn notify(body: &str) {
     );
 }
 
-fn log_line(message: &str) {
+pub fn log_line(message: &str) {
     if let Ok(mut file) = fs::OpenOptions::new()
         .create(true)
         .append(true)

@@ -48,6 +48,12 @@ fn run() -> Result<(), String> {
         "disable" => agent::disable(),
         "ensure" => agent::ensure(has_flag(&rest, "--json")),
         "stream" => agent::stream(),
+        "serve" => {
+            if !has_flag(&rest, "--stdio") {
+                return Err("serve needs --stdio (it is run by connect over SSH)".into());
+            }
+            niruremote::serve::serve_stdio()
+        }
         "peers" => {
             let response = client::peers(has_flag(&rest, "--refresh"), timeout_from(&rest, 3)?)?;
             if has_flag(&rest, "--json") {

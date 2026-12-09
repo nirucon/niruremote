@@ -735,3 +735,29 @@ mod tests {
         assert!(port > 0);
     }
 }
+
+/// Milliseconds on the monotonic clock (for frame timestamps; never wall
+/// time).
+pub fn monotonic_ms() -> u64 {
+    let mut spec: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut spec);
+    }
+    spec.tv_sec as u64 * 1000 + spec.tv_nsec as u64 / 1_000_000
+}
+
+/// "12.3 MB" style sizes (powers of 1000, like file managers).
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
