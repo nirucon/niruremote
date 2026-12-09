@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 (2026-12-09)
+
+- **First connection to a new own desktop failed** with "desktop ... does
+  not answer": the desktop said it was ready before its control socket
+  listened, and the attach that follows came too early (seen on a real
+  host, where the start notification takes a moment). The socket now
+  listens before the desktop reports ready.
+- `connect --kind desktop` no longer says "the screen is locked" when only
+  the host's own screen is locked; an own desktop has its own lock.
+
 ## 0.3.0 (2026-12-09)
 
 - **Protocol v2 and the native viewer.** Between NIRUX machines `connect`

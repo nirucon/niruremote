@@ -611,6 +611,17 @@ pub fn run(id: &str, size: (u32, u32), ready: Option<RawFd>) -> Result<(), Strin
     let result = start(id, dir, size, log);
     match result {
         Ok(mut desktop) => {
+            // The control socket listens before the caller hears "OK": the
+            // attach that follows connects to it at once.
+            let listener = match UnixListener::bind(state::control_path(&desktop.paths.dir)) {
+                Ok(listener) => listener,
+                Err(error) => {
+                    let error = format!("control socket: {error}");
+                    report(ready, &format!("ERR {error}"));
+                    desktop.stop("control socket failed");
+                    return Err(error);
+                }
+            };
             report(ready, "OK");
             if let Some(fd) = ready {
                 close(fd);
@@ -622,7 +633,7 @@ pub fn run(id: &str, size: (u32, u32), ready: Option<RawFd>) -> Result<(), Strin
                     desktop.paths.display, desktop.id
                 ),
             );
-            event_loop(&mut desktop, signals);
+            event_loop(&mut desktop, signals, listener);
             Ok(())
         }
         Err((error, desktop)) => {
@@ -744,15 +755,7 @@ fn start(id: &str, dir: PathBuf, size: (u32, u32), log: fs::File) -> Result<Desk
     Ok(desktop)
 }
 
-fn event_loop(desktop: &mut Desktop, signals: RawFd) {
-    let listener = match UnixListener::bind(state::control_path(&desktop.paths.dir)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            logln!(desktop, "control socket: {error}");
-            desktop.stop("control socket failed");
-            return;
-        }
-    };
+fn event_loop(desktop: &mut Desktop, signals: RawFd, listener: UnixListener) {
     let _ = fs::set_permissions(
         state::control_path(&desktop.paths.dir),
         fs::Permissions::from_mode(0o600),

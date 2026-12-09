@@ -467,7 +467,8 @@ fn connect_nirux(
             }
         }
     }
-    if let Some(locker) = &local.locker {
+    // Only the shared screen shows the host's lock; an own desktop has its own.
+    if let (Some(locker), "screen") = (&local.locker, kind) {
         eprintln!(
             "{shown}: the screen is locked ({}). You will see the lock screen; only the account password unlocks it.",
             sanitize(locker)
