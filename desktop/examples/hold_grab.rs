@@ -5,6 +5,8 @@
 //!                     0.39.2 breaks this by unmapping it)
 //!   hold_grab root    the root window holds them and Escape is ignored
 //!                     (cannot be broken: the lock must fail closed)
+//!   hold_grab probe   only report whether another client holds the pointer
+//!                     ("free" or "grabbed") and exit
 //!
 //! Prints "grabbed" when both grabs are held, then waits until killed.
 
@@ -16,6 +18,34 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "root".into());
     let (c, screen) = x11rb::connect(None).expect("cannot open the display");
     let root = c.setup().roots[screen].root;
+    if mode == "probe" {
+        let status = c
+            .grab_pointer(
+                false,
+                root,
+                EventMask::NO_EVENT,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .unwrap()
+            .reply()
+            .unwrap()
+            .status;
+        let _ = c.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = c.flush();
+        println!(
+            "{}",
+            if status == GrabStatus::SUCCESS {
+                "free"
+            } else {
+                "grabbed"
+            }
+        );
+        return;
+    }
     let target = if mode == "popup" {
         let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
         let popup = c.generate_id().unwrap();
