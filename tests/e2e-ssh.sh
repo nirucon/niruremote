@@ -37,7 +37,9 @@ if [ -z "${INSIDE:-}" ]; then
         --bin "$BIN" --seconds "$SECONDS_PHASE"
 fi
 
+EXTRA_ENV="XDG_DOWNLOAD_DIR=@WORK@/dl"
 source "$HERE/e2e-lib.sh"
+EXTRA_DL="$WORK/dl"
 
 Xvfb :600 -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 &
 PIDS+=($!)
@@ -117,6 +119,30 @@ EOF
 echo "== idle again after movement (${SECONDS_PHASE}s)"
 sleep 3
 python3 "$HERE/procstat.py" "$SECONDS_PHASE" "$SERVE:serve" "$VIEWER:viewer"
+
+echo "== clipboard and files"
+WAIT_CLIP=$(python3 -c "print(1.5 + $DELAY * 4 / 1000)")
+set +e
+VIEWER_WIN=$(DISPLAY=:601 xdotool search --class niruremote-viewer 2>/dev/null | head -1)
+[ -n "$VIEWER_WIN" ] || echo "FAIL  no viewer window found"
+printf 'from-the-viewer' | DISPLAY=:601 xclip -selection clipboard
+DISPLAY=:601 xdotool windowfocus "$VIEWER_WIN"
+sleep "$WAIT_CLIP"
+[ "$(DISPLAY=:600 timeout 5 xclip -o -selection clipboard 2>/dev/null)" = from-the-viewer ] \
+    && echo "ok    viewer clipboard reaches the host on focus" || echo "FAIL  viewer clipboard did not reach the host"
+printf 'from-the-host' | DISPLAY=:600 xclip -selection clipboard
+sleep "$WAIT_CLIP"
+[ "$(DISPLAY=:601 timeout 5 xclip -o -selection clipboard 2>/dev/null)" = from-the-host ] \
+    && echo "ok    host clipboard reaches the focused viewer" || echo "FAIL  host clipboard did not reach the viewer"
+head -c 3000000 /dev/urandom >"$WORK/payload.bin"
+SEND_START=$(date +%s.%N)
+if NIRUREMOTE_SSH="$WORK/ssh" "$BIN/niruremote" send 127.0.0.1 "$WORK/payload.bin" 2>"$WORK/send.log" \
+    && cmp -s "$WORK/payload.bin" "$EXTRA_DL/niruremote/payload.bin"; then
+    echo "ok    niruremote send: 3 MB arrived intact in Downloads/niruremote ($(python3 -c "print(round($(date +%s.%N)-$SEND_START,1))") s)"
+else
+    echo "FAIL  niruremote send"; cat "$WORK/send.log"; ls -la "$EXTRA_DL" "$EXTRA_DL/niruremote" 2>&1
+fi
+set -e
 
 kill "$VIEWER" 2>/dev/null || true
 for _ in $(seq 1 50); do kill -0 "$SERVE" 2>/dev/null || break; sleep 0.1; done

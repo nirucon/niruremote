@@ -21,8 +21,34 @@ const PROGRESS_EVERY: u64 = 128 * 1024;
 pub fn target_dir() -> PathBuf {
     let downloads = std::env::var_os("XDG_DOWNLOAD_DIR")
         .map(PathBuf::from)
+        .or_else(user_dirs_download)
         .unwrap_or_else(|| home_dir().join("Downloads"));
     downloads.join("niruremote")
+}
+
+/// XDG_DOWNLOAD_DIR from `~/.config/user-dirs.dirs` (a localized name).
+fn user_dirs_download() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".config"));
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+    parse_user_dirs(&text, &home_dir())
+}
+
+fn parse_user_dirs(text: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("XDG_DOWNLOAD_DIR="))?;
+    let value = line["XDG_DOWNLOAD_DIR=".len()..].trim_matches('"');
+    let path = if let Some(rest) = value.strip_prefix("$HOME") {
+        home.join(rest.trim_start_matches('/'))
+    } else {
+        PathBuf::from(value)
+    };
+    // Never the home directory itself, and only absolute paths.
+    (path.is_absolute() && path != home).then_some(path)
 }
 
 /// A file name from the other side, made safe: the last path component,
@@ -394,6 +420,20 @@ pub fn parse_progress(payload: &[u8]) -> Option<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_download_dir_from_user_dirs() {
+        let home = std::path::Path::new("/home/u");
+        let text =
+            "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Hämtningar\"\n";
+        assert_eq!(
+            parse_user_dirs(text, home),
+            Some(PathBuf::from("/home/u/Hämtningar"))
+        );
+        assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
+        assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"rel\"", home), None);
+        assert_eq!(parse_user_dirs("", home), None);
+    }
 
     #[test]
     fn hostile_names_are_made_safe() {

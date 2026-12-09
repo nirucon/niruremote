@@ -345,7 +345,7 @@ cargo build --release --locked --workspace
 The end-to-end tests run a private sshd, Xvfb displays (:600, :601) and a
 `tc netem` qdisc inside a user and network namespace (`unshare`), so they
 touch no real interface, display or SSH setup, and print CPU, wake-ups,
-kbit/s and latency. `rust-version` is 1.85. Environment overrides for tests
+kbit/s and latency. `rust-version` is 1.89 (OpenH264 0.9 needs it; Debian 13 ships 1.85, so build with rustup or use the release programs). Environment overrides for tests
 and debugging:
 
 ```text

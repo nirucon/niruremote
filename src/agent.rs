@@ -866,7 +866,11 @@ mod tests {
         let all = ["dummy-x", "pw-cat", "opus", "freerdp", "vncviewer"];
         let debian = package_plan_for("ubuntu debian", &all).unwrap();
         assert_eq!(debian[1], "apt-get");
-        assert!(debian.iter().any(|argument| argument == "xserver-xorg-video-dummy"));
+        assert!(
+            debian
+                .iter()
+                .any(|argument| argument == "xserver-xorg-video-dummy")
+        );
         assert!(debian.iter().any(|argument| argument == "tigervnc-viewer"));
 
         let arch = package_plan_for("arch", &all).unwrap();

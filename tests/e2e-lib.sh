@@ -1,6 +1,6 @@
 # Shared setup for the end-to-end tests, sourced inside the private user
 # and network namespace. Needs DELAY, RATE, BIN; uses EXTRA_ENV (extra
-# VAR=value words for the host side). Sets WORK, PIDS and the ssh wrapper
+# VAR=value words for the host side; @WORK@ becomes $WORK). Sets WORK, PIDS and the ssh wrapper
 # $WORK/ssh (used through NIRUREMOTE_SSH).
 
 for tool in Xvfb xterm xdotool /usr/sbin/sshd ssh-keygen python3; do
@@ -43,7 +43,7 @@ AllowTcpForwarding no
 X11Forwarding no
 EOF
 printf 'command="env NIRUREMOTE_DISPLAY=:600 NIRUREMOTE_NOTIFY=off NIRUREMOTE_TRACE_FILE=%s/serve.trace %s %s/niruremote gate",restrict %s\n' \
-    "$WORK" "${EXTRA_ENV:-}" "$BIN" "$(cat "$WORK/client_key.pub")" >"$WORK/authorized_keys"
+    "$WORK" "${EXTRA_ENV//@WORK@/$WORK}" "$BIN" "$(cat "$WORK/client_key.pub")" >"$WORK/authorized_keys"
 printf '[127.0.0.1]:%s %s\n' "$PORT" "$(cut -d' ' -f1,2 "$WORK/host_key.pub")" >"$WORK/known_hosts"
 /usr/sbin/sshd -D -e -f "$WORK/sshd_config" 2>"$WORK/sshd.log" &
 PIDS+=($!)

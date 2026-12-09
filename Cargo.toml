@@ -2,7 +2,7 @@
 name = "niruremote"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Graphical remote desktop for the NIRUX suite over Tailscale and SSH"
 license = "MIT"
 repository = "https://github.com/nirucon/niruremote"

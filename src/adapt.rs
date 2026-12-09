@@ -137,12 +137,7 @@ impl Controller {
     }
 
     pub fn on_sent(&mut self, id: u32, bytes: usize, now: Instant) {
-        self.in_flight.push_back(InFlight {
-            id,
-            bytes: bytes as u32,
-            sent: now,
-        });
-        self.in_flight_bytes += bytes as u64;
+        self.track(id, bytes, now);
         self.frame_bits = self.frame_bits * 0.9 + bytes as f64 * 8.0 * 0.1;
         // A frame that used most of its budget means the encoder's rate
         // control is what limits quality: there is demand for more.
@@ -150,6 +145,21 @@ impl Controller {
         if bytes as f64 >= budget * 0.7 {
             self.window_limited = true;
         }
+    }
+
+    /// A lossless refinement was sent: in flight like a frame, but it says
+    /// nothing about the encoder's demand or frame sizes.
+    pub fn on_sent_refine(&mut self, id: u32, bytes: usize, now: Instant) {
+        self.track(id, bytes, now);
+    }
+
+    fn track(&mut self, id: u32, bytes: usize, now: Instant) {
+        self.in_flight.push_back(InFlight {
+            id,
+            bytes: bytes as u32,
+            sent: now,
+        });
+        self.in_flight_bytes += bytes as u64;
     }
 
     /// An acknowledgement arrived. Frames before `id` that were never

@@ -479,7 +479,10 @@ pub fn runtime_dir() -> PathBuf {
     let candidates = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .into_iter()
-        .chain(std::iter::once(PathBuf::from(format!("/run/user/{}", uid()))));
+        .chain(std::iter::once(PathBuf::from(format!(
+            "/run/user/{}",
+            uid()
+        ))));
     for base in candidates {
         let ours = fs::metadata(&base).is_ok_and(|metadata| {
             use std::os::unix::fs::MetadataExt;

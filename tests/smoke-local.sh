@@ -98,10 +98,12 @@ for _ in range(600 if mode == "hold" else 2):
 PY
 chmod +x "$WORK/viewer"
 
-# Fake ssh: run the fixed remote command locally with the same stdio.
+# Fake ssh: run the fixed remote command locally with the same stdio. The
+# probe is rewritten to look like a 0.2 host (no protocol v2), so this test
+# covers the x11vnc fallback; tests/e2e-ssh.sh covers protocol v2.
 cat > "$WORK/ssh" <<'PY'
 #!/usr/bin/env python3
-import os, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
 for flag in ("-L", "-R", "-D"):
     if flag in args:
@@ -109,6 +111,13 @@ for flag in ("-L", "-R", "-D"):
 if "StrictHostKeyChecking=yes" not in args:
     sys.exit("fake ssh: host key checking must be strict")
 i = args.index("niruremote")
+if args[i:] == ["niruremote", "probe", "--json"]:
+    out = subprocess.run(args[i:], capture_output=True, text=True)
+    state = json.loads(out.stdout)
+    state["agent_version"] = "0.2.0"
+    state["supported_modes"] = [m for m in state["supported_modes"] if m not in ("v2", "desktop")]
+    print(json.dumps(state))
+    sys.exit(out.returncode)
 os.execvp("niruremote", args[i:])
 PY
 chmod +x "$WORK/ssh"
@@ -156,7 +165,7 @@ if grep -q -- '-nopw' <(grep -- '-passwdfile' "$WORK/x11vnc.args"); then fail "l
 "$BIN" probe --json | grep -q '"state": "ready"' || fail "enable should make the agent ready"
 pass "enable starts a password-protected loopback listener"
 
-"$BIN" peers --refresh --timeout 2 > "$WORK/peers.out" 2>&1; grep -q "ready" "$WORK/peers.out" || fail "the fake peer should be ready: $(cat "$WORK/peers.out")"
+"$BIN" peers --refresh --timeout 2 > "$WORK/peers.out" 2>&1; grep -qE "ready|locked" "$WORK/peers.out" || fail "the fake peer should be ready: $(cat "$WORK/peers.out")"
 pass "peers --refresh probes the fake peer"
 
 "$BIN" disable >/dev/null

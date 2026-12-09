@@ -400,12 +400,19 @@ impl Capture for X11Capture {
     }
 
     fn cursor_shape(&mut self) -> Result<Option<CursorShape>, String> {
-        let reply = self
+        let cookie = self
             .conn
             .xfixes_get_cursor_image()
-            .map_err(|error| error.to_string())?
-            .reply()
             .map_err(|error| error.to_string())?;
+        let reply = match cookie.reply() {
+            Ok(reply) => reply,
+            // Some servers refuse the cursor image (BadAccess, seen on
+            // Xorg 21 with the dummy driver while the session starts or a
+            // locker grabs). The stream goes on; the viewer keeps the last
+            // shape and the next change is tried again.
+            Err(x11rb::errors::ReplyError::X11Error(_)) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
         if reply.cursor_serial == self.last_cursor_serial {
             return Ok(None);
         }

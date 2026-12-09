@@ -19,13 +19,26 @@ def sample(pid):
         with open(f"/proc/{pid}/stat") as handle:
             fields = handle.read().rsplit(")", 1)[1].split()
             ticks = int(fields[11]) + int(fields[12])
-        for task in os.listdir(f"/proc/{pid}/task"):
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    # Process-wide totals (live and exited threads) are in the main status.
+    try:
+        with open(f"/proc/{pid}/status") as handle:
+            for line in handle:
+                if line.startswith(("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches")):
+                    switches += int(line.split()[1])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    for task in os.listdir(f"/proc/{pid}/task") if os.path.isdir(f"/proc/{pid}/task") else []:
+        if task == str(pid):
+            continue
+        try:
             with open(f"/proc/{pid}/task/{task}/status") as handle:
                 for line in handle:
                     if line.startswith(("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches")):
                         switches += int(line.split()[1])
-    except (FileNotFoundError, ProcessLookupError):
-        return None
+        except (FileNotFoundError, ProcessLookupError):
+            pass
     return ticks, switches
 
 

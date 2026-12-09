@@ -424,6 +424,7 @@ fn run_session(
         stats: Stats::default(),
         locker,
         last_locker_check: Instant::now(),
+        refine_not_before: Instant::now(),
         cursor: None,
     };
     let result = stream.run(
@@ -486,6 +487,8 @@ struct Stream<'a> {
     stats: Stats,
     locker: Option<String>,
     last_locker_check: Instant,
+    /// Refinement is paced to the target bitrate: no refine before this.
+    refine_not_before: Instant,
     cursor: Option<(i32, i32, bool)>,
 }
 
@@ -610,11 +613,23 @@ impl Stream<'_> {
                     next_stats_at.get_or_insert(now + Duration::from_secs(1));
                 }
             }
-            if !damage_pending && self.tiles.next_refine_at().is_some_and(|at| at <= now) {
-                while self.controller.can_send() {
-                    if !self.send_refine(now) {
-                        break;
+            if !damage_pending
+                && now >= self.refine_not_before
+                && self.tiles.next_refine_at().is_some_and(|at| at <= now)
+            {
+                // At most 100 ms worth of the target rate per round, so the
+                // lossless pass never builds a queue that delays video and
+                // input; the rest follows 100 ms later.
+                let budget = (self.controller.target_bps() as u64 / 80).max(16_384);
+                let mut sent = 0;
+                while sent < budget && self.controller.can_send() {
+                    match self.send_refine(now) {
+                        Some(bytes) => sent += bytes as u64,
+                        None => break,
                     }
+                }
+                if self.tiles.next_refine_at().is_some_and(|at| at <= now) {
+                    self.refine_not_before = now + Duration::from_millis(100);
                 }
                 next_stats_at.get_or_insert(now + Duration::from_secs(1));
             }
@@ -644,7 +659,8 @@ impl Stream<'_> {
                 ((damage_pending || self.force_key) && window_open).then_some(next_frame_at),
                 (!damage_pending && window_open)
                     .then(|| self.tiles.next_refine_at())
-                    .flatten(),
+                    .flatten()
+                    .map(|at| at.max(self.refine_not_before)),
                 pointer_pending.then_some(next_pointer_at),
                 next_stats_at,
             ]);
@@ -703,11 +719,10 @@ impl Stream<'_> {
         Ok(true)
     }
 
-    fn send_refine(&mut self, now: Instant) -> bool {
+    /// Send one lossless patch; its size, or None when nothing is due.
+    fn send_refine(&mut self, now: Instant) -> Option<usize> {
         let rects = self.tiles.take_refine(now, 8, 1);
-        let Some(rect) = rects.first() else {
-            return false;
-        };
+        let rect = rects.first()?;
         let (frame, stride) = self.capture.frame();
         let data = lossless::encode(frame, stride, *rect);
         let id = self.take_id();
@@ -717,11 +732,13 @@ impl Stream<'_> {
             data,
         }
         .encode();
-        self.controller.on_sent(id, payload.len(), Instant::now());
+        self.controller
+            .on_sent_refine(id, payload.len(), Instant::now());
         self.stats.refine_bytes += payload.len() as u64;
+        let bytes = payload.len();
         self.sender
             .send(Frame::new(Channel::Video, kind::VIDEO_REFINE, payload));
-        true
+        Some(bytes)
     }
 
     fn take_id(&mut self) -> u32 {
