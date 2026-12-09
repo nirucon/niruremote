@@ -419,7 +419,9 @@ All `--json` output is one JSON document on stdout; errors exit non-zero with
 one line on stderr.
 
 - `peers [--refresh] --json`: `[{"name","host","os","online","state",
-  "last_seen","kinds"}]` plus `ip`, `detail`, `version`, `checked_at`.
+  "last_seen","kinds"}]` plus `ip`, `detail`, `version`, `checked_at`, and for a
+  0.3 host with an X11 screen `monitors` (count) and `monitor_names` (RandR
+  names in `--monitor N` order, N from 0), taken from `probe --json`.
   `state` is one of `ready`, `locked`, `no-session`, `not-installed`,
   `update-needed`, `ssh-denied`, `offline`, `unsupported-wayland`, `rdp`,
   `vnc`, and also `unsupported` (phones) and `unknown` (online, not checked

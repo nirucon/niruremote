@@ -200,7 +200,8 @@ line per change (at most one per second, nothing while nothing changes).
 
 `peers --json` gives `[{"name","host","os","online","state","last_seen","kinds"}]`
 (plus `ip`, `detail`, `version`, `checked_at`). `kinds` lists what you can open:
-`screen`, `desktop`, `rdp`, `vnc`, `ssh`.
+`screen`, `desktop`, `rdp`, `vnc`, `ssh`. A 0.3 host also reports `monitors` (how many)
+and `monitor_names` (RandR names in `--monitor N` order, N counts from 0).
 
 | State | Meaning |
 |---|---|

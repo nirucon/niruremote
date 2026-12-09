@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.3.0)
+## 0.3.0 (2026-12-09)
 
 - **Protocol v2 and the native viewer.** Between NIRUX machines `connect`
   now opens `niruremote-viewer`, which runs `ssh HOST niruremote serve
@@ -21,7 +21,7 @@
   `niruremote send` into `~/Downloads/niruremote/`.
 - **CLI contract** for NIRU Launcher and NIRUBAR: `peers --json` in the new
   format (states `ready`, `locked`, `no-session`, `ssh-denied`, `rdp`, `vnc`,
-  and more; `kinds` per peer), `connections`, `sessions [--watch] --json`,
+  and more; `kinds` and `monitors` per peer), `connections`, `sessions [--watch] --json`,
   `disconnect`, `host sessions --json` (with own desktops), `host disconnect`.
 - **Saved connections** in `connections.toml`, RDP/VNC passwords in the login
   keyring (Secret Service, never a prompt, never in argv); RDP for Windows and
