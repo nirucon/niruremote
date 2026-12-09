@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared setup for the end-to-end tests, sourced inside the private user
 # and network namespace. Needs DELAY, RATE, BIN; uses EXTRA_ENV (extra
 # VAR=value words for the host side; @WORK@ becomes $WORK). Sets WORK, PIDS and the ssh wrapper

@@ -12,7 +12,7 @@
 set -euo pipefail
 
 DELAY=0
-RATE=0
+export RATE=0
 BIN="$(cd "$(dirname "$0")/.." && pwd)/target/release"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 while [ $# -gt 0 ]; do
@@ -29,12 +29,13 @@ if [ -z "${INSIDE:-}" ]; then
 fi
 
 export NIRUREMOTE_DESKTOP_DISPLAYS=610-619 NIRUREMOTE_NOTIFY=off
-EXTRA_ENV="NIRUREMOTE_DESKTOP_DISPLAYS=610-619"
+export EXTRA_ENV="NIRUREMOTE_DESKTOP_DISPLAYS=610-619"
+# shellcheck source=/dev/null
 source "$HERE/e2e-lib.sh"
 DESKTOP_BIN="$BIN/niruremote-desktop"
 fail() {
     echo "FAIL: $*"
-    [ -n "${DEBUG:-}" ] && { cat "$WORK/authorized_keys" "$WORK/sshd.log"; NIRUREMOTE_SSH= "$WORK/ssh" -- 127.0.0.1 niruremote probe --json </dev/null 2>&1 | head -c 800; }
+    [ -n "${DEBUG:-}" ] && { cat "$WORK/authorized_keys" "$WORK/sshd.log"; NIRUREMOTE_SSH='' "$WORK/ssh" -- 127.0.0.1 niruremote probe --json </dev/null 2>&1 | head -c 800; }
     "$DESKTOP_BIN" stop all >/dev/null 2>&1 || true
     exit 1
 }
@@ -46,7 +47,7 @@ start_viewer() {
         DISPLAY=:601 "$BIN/niruremote-viewer" --host 127.0.0.1 --name e2e --kind desktop \
         --timeout 10 >"$WORK/viewer-$1.log" 2>&1 &
     VIEWER=$!
-    PIDS+=($VIEWER)
+    PIDS+=("$VIEWER")
     for _ in $(seq 1 150); do
         grep -q latency_ms "$WORK/viewer-$1.log" && return 0
         kill -0 "$VIEWER" 2>/dev/null || break

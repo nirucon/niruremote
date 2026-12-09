@@ -14,7 +14,7 @@
 set -euo pipefail
 
 DELAY=0
-RATE=0
+export RATE=0
 WORKLOAD=move
 SECONDS_PHASE=10
 BIN="$(cd "$(dirname "$0")/.." && pwd)/target/release"
@@ -37,7 +37,8 @@ if [ -z "${INSIDE:-}" ]; then
         --bin "$BIN" --seconds "$SECONDS_PHASE"
 fi
 
-EXTRA_ENV="XDG_DOWNLOAD_DIR=@WORK@/dl"
+export EXTRA_ENV="XDG_DOWNLOAD_DIR=@WORK@/dl"
+# shellcheck source=/dev/null
 source "$HERE/e2e-lib.sh"
 EXTRA_DL="$WORK/dl"
 
@@ -57,7 +58,7 @@ NIRUREMOTE_SSH="$WORK/ssh" NIRUREMOTE_TRACE=1 DISPLAY=:601 \
     "$BIN/niruremote-viewer" --host 127.0.0.1 --name e2e --kind screen --timeout 10 \
     >"$WORK/viewer.log" 2>&1 &
 VIEWER=$!
-PIDS+=($VIEWER)
+PIDS+=("$VIEWER")
 
 SERVE=""
 for _ in $(seq 1 100); do
