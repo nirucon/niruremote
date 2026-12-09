@@ -1,0 +1,17 @@
+[package]
+name = "niruremote-desktop"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Private headless NIRUX desktops for NIRUREMOTE (own desktop session kind)"
+license = "MIT"
+repository = "https://github.com/nirucon/niruremote"
+
+[[bin]]
+name = "niruremote-desktop"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

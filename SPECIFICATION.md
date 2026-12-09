@@ -256,3 +256,37 @@ macOS:
   - an untrusted host key fails closed;
   - an offline peer shows `offline`;
   - Windows RDP and macOS VNC show `client-ready` only when reachable.
+
+## 12. Own desktop (0.3.0)
+
+`niruremote-desktop` (crate `desktop/`) runs private headless desktops on the
+host; NIRUREMOTE calls it through the SSH command path of `niruremote serve`.
+The full description is [docs/DESKTOP.md](docs/DESKTOP.md). Requirements:
+
+- Commands `start|attach|detach|resize|stop|list|doctor`, `--json` prints one
+  document; errors exit non-zero with one line on stderr. `list --json` is an
+  array of `{"id","size","started","attached", ...}` with `display`,
+  `xauthority`, `backend`, `resizable`, `audio` (sink `niruremote-desktop`,
+  PulseAudio monitor `niruremote-desktop.monitor`), `keyring`, `persistent`
+  and `notes`.
+- At most `max_desktops` (default 1) per user. `start --attach` attaches the
+  newest one at the limit.
+- Runs as the SSH user, never root. No TCP or abstract X socket; the X cookie
+  is written to a 0600 file, never to argv. The control socket is 0600 in a
+  0700 directory under `$XDG_RUNTIME_DIR/niruremote-desktop/` and checks the
+  peer uid.
+- X server: Xorg with the dummy driver (RANDR resize to the viewer size,
+  320x200 to 7680x4320, even sizes); Xvfb at a fixed size as fallback.
+- Separate display, runtime directory, session bus, audio server (null sink,
+  no devices) and NIRUWM state from the physical session. The login keyring
+  is shared only when unlocked, through a bridge that refuses prompts; when it
+  is locked or absent no keyring is offered and the desktop says so.
+- `attach` records a holder process (pidfd); its end detaches. Detach locks
+  when `lock_on_detach` is on. A detached desktop stops after `idle_timeout`
+  (default 24 h). The supervisor sleeps without timeout otherwise.
+- Stop leaves no process, socket, X lock or directory. Every process carries
+  `NIRUREMOTE_DESKTOP=ID`; the supervisor is a subreaper and its children have
+  a parent-death signal, so a killed supervisor is cleaned up by the next
+  command. A removed runtime directory (logout without linger) stops the
+  desktop.
+- The host is notified at start, attach and stop.

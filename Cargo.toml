@@ -8,6 +8,9 @@ license = "MIT"
 repository = "https://github.com/nirucon/niruremote"
 readme = "README.md"
 
+[workspace]
+members = [".", "desktop"]
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

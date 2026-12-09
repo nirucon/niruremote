@@ -61,6 +61,24 @@ current user.
   the lock screen, pointer/key input reaches NIRULOCK, and the lock stays
   (same NIRULOCK process before and after).
 
+## Own desktop
+
+- `niruremote-desktop` runs as the SSH user and refuses root. Its X server is
+  Xorg with the dummy driver (or Xvfb) run as that user: no device, no VT, no
+  input device, no TCP or abstract socket; the cookie is written straight to
+  a 0600 Xauthority file in a 0700 directory, never to argv.
+- The desktop is reachable only through SSH and the user's own uid: its
+  control socket checks the peer uid. It is listed in `niruremote host
+  sessions`, and the host gets a notification at start, attach (with the
+  client address) and stop.
+- The login keyring is shared only while it is unlocked, through a bridge
+  that forwards Secret Service calls and refuses every prompt. A locked
+  keyring is never unlocked from a remote desktop.
+- A detached desktop locks by default (`lock_on_detach`) and stops after
+  `idle_timeout` (24 h). NIRUREMOTE never unlocks it.
+- Nothing is left behind on stop: processes, sockets, the X lock and the
+  runtime directory are removed. See [DESKTOP.md](DESKTOP.md).
+
 ## Enablement
 
 - `connect` is temporary: x11vnc lives inside the SSH channel and stops when

@@ -102,10 +102,29 @@ RDP and VNC are used for Windows/macOS targets because those operating systems
 provide the host service themselves. NIRUREMOTE only detects reachability and
 launches a client.
 
+## Own desktop crate (`desktop/`)
+
+`niruremote-desktop` is a separate binary for the "own desktop" session kind
+(details in [DESKTOP.md](DESKTOP.md)):
+
+| Module | Responsibility |
+|---|---|
+| `main.rs` | Commands and JSON output |
+| `config.rs` | `~/.config/niruremote/desktop.toml` |
+| `state.rs` | Desktop records, listing, stale cleanup, control requests |
+| `supervisor.rs` | One process per desktop: start order, poll loop, attach/detach, idle stop, cleanup |
+| `xserver.rs` | Xorg dummy or Xvfb, Xauthority, RANDR resize |
+| `session.rs` | The desktop's environment, private bus config, linger check |
+| `audio.rs` | Private PipeWire/WirePlumber/pipewire-pulse with one null sink |
+| `hostbus.rs` | The user's real buses: keyring status, Secret Service bridge, host notifications |
+| `dbus.rs` | A minimal D-Bus client (no dependency) |
+| `proc.rs`, `util.rs` | Spawning with parent-death signal, process sets, /proc scans |
+
 ## Deliberate non-goals
 
 - No custom cryptography, relay or rendezvous service.
 - No shell strings for remote commands.
 - No automatic host-key trust.
-- No desktop on headless servers by default.
+- No desktop on headless servers by default: a private desktop starts only
+  when a client asks for one, and stops when idle.
 - No second file-transfer stack; NIRUSHARE owns that.
