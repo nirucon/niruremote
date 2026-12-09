@@ -19,6 +19,9 @@ path = "src/main.rs"
 name = "niruremote-viewer"
 path = "src/bin/viewer.rs"
 
+[workspace]
+members = [".", "desktop"]
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

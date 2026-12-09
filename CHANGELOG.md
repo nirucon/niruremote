@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (0.3.0)
+
+- **Own desktop** (`niruremote-desktop`, crate `desktop/`): a private
+  headless NIRUX desktop on the host for kind `desktop` connections. Xorg
+  with the dummy driver (RANDR resize to the viewer, Xvfb fixed-size
+  fallback), its own runtime directory, session bus and PipeWire null sink,
+  the unlocked login keyring through a prompt-free bridge, detach/attach like
+  tmux, NIRULOCK on detach, idle stop after 24 h, host notifications, and a
+  stop that leaves nothing behind. See [docs/DESKTOP.md](docs/DESKTOP.md).
+
 ## 0.2.0 — 2026-11-05
 
 Security and reliability release after the [0.2 review](docs/REVIEW-0.2.md).

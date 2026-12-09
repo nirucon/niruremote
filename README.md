@@ -189,6 +189,18 @@ their own remote service is enabled; NIRUREMOTE never configures them. Connectin
 tunnel. Step-by-step setup for all of this is in
 [docs/WINDOWS-MACOS.md](docs/WINDOWS-MACOS.md).
 
+### Own desktop
+
+A connection of kind `desktop` opens a private NIRUX desktop on the host
+instead of its screen: NIRUWM on its own headless X server, in the size of
+your viewer window, invisible on the host's monitors and available when
+nobody is logged in there. It keeps running when you disconnect and you get
+it back with its windows on the next connection, like tmux. It locks when you
+leave (NIRULOCK) and stops after 24 idle hours. The host program is
+`niruremote-desktop`; the host needs the Xorg dummy driver
+(`xserver-xorg-video-dummy` or `xf86-video-dummy`). Details, commands and the
+JSON contract: [docs/DESKTOP.md](docs/DESKTOP.md).
+
 ## Configuration
 
 There is no configuration file. What matters is SSH: set up key-based login from
@@ -285,6 +297,10 @@ NIRUREMOTE_RUNTIME_DIR runtime directory (sockets, session records)
 NIRUREMOTE_IDLE_SECS   dead-path watchdog, 2-600 s (default 30)
 NIRUREMOTE_NOTIFY=off  no desktop notifications from `stream`
 ```
+
+The own-desktop crate builds with `cargo build --release -p niruremote-desktop`
+(or `--workspace`); `desktop/tests/desktop-e2e.sh` tests it on a real host in
+private X displays (see [docs/DESKTOP.md](docs/DESKTOP.md)).
 
 More: [specification](SPECIFICATION.md), [security policy](SECURITY.md),
 [release checklist](docs/RELEASE.md), [acceptance](docs/ACCEPTANCE.md),

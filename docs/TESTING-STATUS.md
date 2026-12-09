@@ -18,5 +18,19 @@ Back to the [README](../README.md).
   that applies (Debian↔Void, Debian→Arch, Void→Arch), with
   `ss` showing no new listener, x11vnc gone after disconnect, `kill -9` of the
   client and a stalled network path, and NIRULOCK staying locked.
+- **Own desktop, 0.3.0 (2026-12-09):** `desktop/tests/desktop-e2e.sh` on
+  othala (Debian 13, 22 of 22) and void3 (Void, started over SSH in display
+  630, never touching :0; 18 of 18, no Xvfb there). Covered: start in 0.2 s,
+  NIRUWM up, attach with a holder and resize (1280x720, 1600x900, 1920x1080,
+  odd sizes rounded), automatic detach when the holder ends, windows intact
+  after detach and re-attach, xwd capture, the desktop limit, stop with no
+  process/file left, idle timeout, kill -9 of the supervisor, Xvfb fallback.
+  Also verified: the keyring bridge (unlocked login keyring readable, prompts
+  refused), sound from the desktop on the null sink monitor and nothing new in
+  the host's audio graph, host notifications on a test bus, NIRULOCK inside
+  the desktop on detach, the desktop stopping when its runtime directory is
+  removed. Idle desktop with the owner's full NIRUX autostart: 32 processes,
+  PSS 174 MiB (Xorg 52 MiB of it); idle Xorg 0 wakeups/s once the owner's
+  `niru-lower-autostart` script (about 58 wakeups/s) has ended.
 - **Bare metal is still required.** Run [ACCEPTANCE.md](ACCEPTANCE.md)
   before relying on it for daily access.

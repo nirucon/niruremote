@@ -90,9 +90,14 @@ before cosmetics.
       separate trust/relay model. Not a replacement for the SSH/Tailscale path.
 - [ ] Audio, file transfer and printer/USB redirection. Files belong to
       NIRUSHARE; do not duplicate it here.
-- [ ] Headless virtual desktop (Xvnc + a NIRUX session) only if a real need
-      appears. Servers usually have web UIs and should not run a desktop by
-      default.
+- [x] Headless virtual desktop: 0.3.0 `niruremote-desktop` (Xorg dummy, a
+      NIRUWM session per user, detach/attach, lock on detach, idle stop). It
+      runs only when a client asks for kind `desktop`; see
+      [docs/DESKTOP.md](docs/DESKTOP.md).
+- [ ] Own desktop: microphone from the client into the desktop (a PipeWire
+      source next to the null sink), and per-client DPI for HiDPI viewers.
+- [ ] Own desktop: a NIRUWM release with the `niruwm-session` change for
+      private desktops (no Polkit agent, no rollback count).
 - [ ] Wake-on-LAN through an always-on tailnet peer, with explicit limits.
 
 ## Release rules
