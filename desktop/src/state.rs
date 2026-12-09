@@ -52,6 +52,12 @@ pub struct Record {
     pub persistent: bool,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The lock on detach: `pending` while it is being confirmed, `locked`
+    /// when the lock screen holds the input, `unverified` when it could
+    /// not be confirmed (an attach then needs the account password before
+    /// anything is shown). None: not locked by a detach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
 }
 
 pub fn base_dir() -> Result<PathBuf, String> {
@@ -176,7 +182,7 @@ pub fn find(id: Option<&str>) -> Result<Record, String> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Request {
     pub cmd: String,
     #[serde(default)]
@@ -185,6 +191,10 @@ pub struct Request {
     pub size: Option<String>,
     #[serde(default)]
     pub client: Option<String>,
+    /// `unlock` only: the account password for the attach gate. Never
+    /// logged; this type has no Debug on purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

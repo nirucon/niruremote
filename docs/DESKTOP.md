@@ -30,7 +30,8 @@ niruremote-desktop doctor [--json]
 |---|---|
 | `start` | Starts a new desktop (at most `max_desktops`, default 1). With `--attach` it attaches at once, and when the limit is reached it attaches the newest existing desktop instead of failing. |
 | `attach` | Marks the desktop in use by a process (`--pid`, default the calling process), resizes it to `--size`, notifies the host. When that process ends, the desktop detaches by itself (pidfd, no polling). `--pid 0` means no holder: detach explicitly. |
-| `detach` | Marks it unused. It locks (NIRULOCK) when `lock_on_detach` is on, and the idle timer starts. |
+| `detach` | Marks it unused. It locks (NIRULOCK) when `lock_on_detach` is on and confirms the lock (`lock`: `pending`, then `locked` or `unverified`), and the idle timer starts. |
+| `unlock` | The attach gate of an `unverified` desktop: reads the account password from standard input (never an argument) and checks it with `nirulock --check-password` (PAM). NIRUREMOTE calls it; five wrong passwords close the gate for a minute. |
 | `resize` | Sets the screen size with RANDR (Xorg dummy only). Sizes are clamped to 320x200 to 7680x4320 and rounded to even numbers. |
 | `stop` | Stops the desktop and waits until everything is gone. `all` stops every desktop of the user. |
 | `list` | The user's desktops. |
@@ -191,6 +192,18 @@ no keyring and saved passwords are unavailable, and the desktop says so
   host suspends.
 - `lock_on_detach` (default on) locks the desktop when the client leaves, so
   the next attach shows the lock screen and needs the account password.
+- The lock is confirmed: the supervisor checks on the desktop's X server that
+  the lock screen is ready (`_NIRU_LOCK_READY` names a live window) and holds
+  the pointer and keyboard. `list --json` shows it as `lock`: `pending`
+  while it is checked, `locked`, or `unverified`. An application with an
+  open menu holds the grabs; NIRULOCK 0.39.2 breaks such grabs (releases
+  buttons, presses Escape, unmaps popup menus). A grab it cannot break makes
+  the desktop `unverified` after 15 s, and the desktop log says
+  `LOCK NOT CONFIRMED`. Then nothing of the desktop is shown at the next
+  attach: NIRUREMOTE shows a password gate first and starts the picture,
+  input, clipboard, files and sound only after the account password was
+  accepted (PAM, the same service as NIRULOCK). The host gets a notification
+  when a lock cannot be confirmed.
 - A detached desktop stops after `idle_timeout` (default 24 h; `never` keeps
   it). An attached one never times out.
 

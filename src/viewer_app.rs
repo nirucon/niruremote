@@ -799,6 +799,7 @@ fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     x.set_xdnd_aware(x.win).map_err(|error| error.to_string())?;
+    watch_clipboard(&mut x);
     x.map().map_err(|error| error.to_string())?;
     let theme = nirukit::theme::load(x.root_theme().as_deref());
     let scale = nirukit::look::detect_scale(&x.c, x.screen_no());
@@ -938,6 +939,27 @@ fn run(args: Args) -> Result<(), String> {
     crate::util::stop_child(&mut child, Duration::from_secs(2));
     let _ = std::fs::remove_file(client_record_path(std::process::id()));
     result
+}
+
+/// Ask XFixes to report every new owner of this machine's CLIPBOARD, so a
+/// copy made while the viewer already has focus reaches the host too (until
+/// 0.3.1 only focusing the viewer offered the clipboard). Without XFixes the
+/// clipboard is still offered on focus.
+fn watch_clipboard(x: &mut X) {
+    use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+    let ok =
+        x.c.xfixes_query_version(5, 0)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some();
+    if ok {
+        let clipboard = x.ext().clipboard;
+        let _ = x.c.xfixes_select_selection_input(
+            x.win,
+            clipboard,
+            SelectionEventMask::SET_SELECTION_OWNER,
+        );
+    }
 }
 
 fn keysym_is(keysym: u32, ascii: u8) -> bool {
@@ -1597,6 +1619,16 @@ impl Ui {
                 self.sender
                     .send(Frame::new(Channel::Control, kind::FOCUS, vec![1]));
                 self.clip_to_host_start();
+            }
+            Event::XfixesSelectionNotify(notify) => {
+                // Something on this machine copied: offer it now if the
+                // viewer has focus (else at the next focus, as before).
+                if notify.selection == self.x.ext().clipboard
+                    && notify.owner != self.x.win
+                    && self.focused
+                {
+                    self.clip_to_host_start();
+                }
             }
             Event::FocusOut(focus) => {
                 if focus.mode == xproto::NotifyMode::GRAB

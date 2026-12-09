@@ -4,6 +4,11 @@
 # VAR=value words for the host side; @WORK@ becomes $WORK). Sets WORK, PIDS and the ssh wrapper
 # $WORK/ssh (used through NIRUREMOTE_SSH).
 
+# Displays (override to keep parallel test runs apart).
+HOST_DISPLAY=${HOST_DISPLAY:-600}
+VIEW_DISPLAY=${VIEW_DISPLAY:-601}
+DESKTOP_DISPLAYS=${DESKTOP_DISPLAYS:-610-619}
+
 for tool in Xvfb xterm xdotool /usr/sbin/sshd ssh-keygen python3; do
     command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
@@ -43,8 +48,8 @@ KbdInteractiveAuthentication no
 AllowTcpForwarding no
 X11Forwarding no
 EOF
-printf 'command="env NIRUREMOTE_DISPLAY=:600 NIRUREMOTE_NOTIFY=off NIRUREMOTE_TRACE_FILE=%s/serve.trace %s %s/niruremote gate",restrict %s\n' \
-    "$WORK" "${EXTRA_ENV//@WORK@/$WORK}" "$BIN" "$(cat "$WORK/client_key.pub")" >"$WORK/authorized_keys"
+printf 'command="env NIRUREMOTE_DISPLAY=:%s NIRUREMOTE_NOTIFY=off NIRUREMOTE_TRACE_FILE=%s/serve.trace %s %s/niruremote gate",restrict %s\n' \
+    "$HOST_DISPLAY" "$WORK" "${EXTRA_ENV//@WORK@/$WORK}" "$BIN" "$(cat "$WORK/client_key.pub")" >"$WORK/authorized_keys"
 printf '[127.0.0.1]:%s %s\n' "$PORT" "$(cut -d' ' -f1,2 "$WORK/host_key.pub")" >"$WORK/known_hosts"
 /usr/sbin/sshd -D -e -f "$WORK/sshd_config" 2>"$WORK/sshd.log" &
 PIDS+=($!)

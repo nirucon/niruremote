@@ -290,7 +290,15 @@ The full description is [docs/DESKTOP.md](docs/DESKTOP.md). Requirements:
   is shared only when unlocked, through a bridge that refuses prompts; when it
   is locked or absent no keyring is offered and the desktop says so.
 - `attach` records a holder process (pidfd); its end detaches. Detach locks
-  when `lock_on_detach` is on. A detached desktop stops after `idle_timeout`
+  when `lock_on_detach` is on and confirms it on the desktop's X server
+  (`_NIRU_LOCK_READY` names a viewable window, and probe grabs of pointer and
+  keyboard fail with AlreadyGrabbed) within 15 s; the record's `lock` is
+  `pending`, `locked` or `unverified`. An `unverified` desktop fails closed:
+  `serve` sends no frame of it and injects nothing until `niruremote-desktop
+  unlock` (password on stdin, checked by `nirulock --check-password`) has
+  succeeded; until then it encodes a gate picture of its own and reads key
+  presses as the password (desktop keymap: Shift, AltGr, Caps Lock; no dead
+  keys). Clipboard, files and sound start after the gate. A detached desktop stops after `idle_timeout`
   (default 24 h). The supervisor sleeps without timeout otherwise.
 - Stop leaves no process, socket, X lock or directory. Every process carries
   `NIRUREMOTE_DESKTOP=ID`; the supervisor is a subreaper and its children have
@@ -396,7 +404,8 @@ next frame carries the newest picture.
   private PipeWire for `desktop`), Opus 96 kbit/s in 20 ms packets, silence
   skipped; played with `pw-cat --playback`, at most 250 ms buffered.
 - Clipboard: a host change is offered only while the viewer has focus (or on
-  the next focus); the viewer sends its clipboard on focus. Text and PNG, up
+  the next focus); the viewer sends its clipboard on focus and, while focused,
+  whenever this machine's CLIPBOARD gets a new owner (XFixes). Text and PNG, up
   to 16 MiB. Content whose targets include `x-kde-passwordManagerHint` (or
   the other password manager hints) is never sent in either direction.
 - Files: `offer` {id, name, size}, 64 KiB chunks within a 512 KiB window,

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.2 (2026-12-09)
+
+- **Security: lock on detach fails closed.** An application in an own
+  desktop that held the pointer or keyboard grab (Thunderbird with a menu
+  open) made NIRULOCK fail with "cannot grab pointer: ALREADY_GRABBED",
+  while the supervisor still logged "locked on detach" and the desktop
+  stayed open. Now:
+  - NIRULOCK 0.39.2 retries for 5 s and breaks such grabs (releases held
+    buttons, presses Escape, unmaps popup menus; it never kills a program);
+  - the supervisor confirms the lock on the desktop's X server (lock screen
+    ready and holding pointer and keyboard) and logs the truth: "locked on
+    detach (confirmed ...)" or "LOCK NOT CONFIRMED", with a host
+    notification; `list --json` shows `lock`;
+  - a desktop whose lock is not confirmed is `unverified`: the next attach
+    shows a password gate drawn by `serve`, and nothing of the desktop
+    (picture, input, clipboard, files, sound) is sent until the account
+    password is accepted by PAM (`niruremote-desktop unlock`, through
+    `nirulock --check-password`). Five wrong passwords end the session.
+  - Tests: tests/e2e-desktop.sh holds an unbreakable grab (root, Escape
+    ignored) and a popup-menu grab in the desktop (`hold_grab` example):
+    the first is reported unverified and the gate refuses a wrong and
+    accepts the right password, the second is confirmed locked.
+- **Clipboard from the client while the viewer has focus.** A copy made on
+  the client while the viewer already had focus never reached the host
+  (only focusing the viewer offered it). The viewer now watches the
+  CLIPBOARD owner with XFixes and offers each new copy while focused.
+  tests/e2e-ssh.sh checks it (it failed with 0.3.1).
+- The end-to-end tests take their displays from `E2E_HOST_DISPLAY`,
+  `E2E_VIEW_DISPLAY` and `E2E_DESKTOP_DISPLAYS`.
+
 ## 0.3.1 (2026-12-09)
 
 - **First connection to a new own desktop failed** with "desktop ... does

@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "niruremote"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "libloading",
@@ -195,11 +195,12 @@ dependencies = [
 
 [[package]]
 name = "niruremote-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "x11rb",
 ]
 
 [[package]]

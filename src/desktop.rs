@@ -49,6 +49,18 @@ pub struct Desktop {
     pub keyring: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The lock on detach as the desktop reports it; `unverified` means it
+    /// could not be confirmed and [`unlock`] must pass first.
+    #[serde(default)]
+    pub lock: Option<String>,
+}
+
+impl Desktop {
+    /// Must the attach gate (the account password) pass before anything
+    /// of this desktop is shown or any input reaches it?
+    pub fn needs_gate(&self) -> bool {
+        self.lock.as_deref() == Some("unverified")
+    }
 }
 
 pub fn binary() -> Option<PathBuf> {
@@ -136,6 +148,48 @@ pub fn resize(desktop: &Desktop, width: u32, height: u32) {
 
 pub fn detach(desktop: &Desktop) {
     let _ = call(&["detach", &desktop.id, "--json"], Duration::from_secs(5));
+}
+
+/// The attach gate: check the account password for a desktop whose lock
+/// could not be confirmed. The password goes to `niruremote-desktop
+/// unlock` on its standard input, never as an argument.
+pub fn unlock(desktop: &Desktop, password: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let binary = binary().ok_or("niruremote-desktop is missing")?;
+    let mut child = Command::new(binary)
+        .args(["unlock", &desktop.id, "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("niruremote-desktop: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let mut line = Vec::with_capacity(password.len() + 1);
+        line.extend_from_slice(password.as_bytes());
+        line.push(b'\n');
+        let _ = stdin.write_all(&line);
+        line.fill(0);
+    }
+    let mut message = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_string(&mut message);
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("niruremote-desktop: {error}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let message = message.lines().last().unwrap_or("").trim();
+    let message = message
+        .strip_prefix("niruremote-desktop: ")
+        .unwrap_or(message);
+    Err(if message.is_empty() {
+        "the password was not accepted".into()
+    } else {
+        crate::util::sanitize(message)
+    })
 }
 
 #[cfg(test)]

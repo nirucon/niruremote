@@ -22,6 +22,7 @@ pub mod convert;
 pub mod desktop;
 pub mod events;
 pub mod files;
+pub mod gate;
 pub mod inject;
 pub mod json;
 pub mod link;

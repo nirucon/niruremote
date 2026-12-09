@@ -10,7 +10,7 @@
 use crate::config::{self, Config};
 use crate::state::{self, Record, Reply, Request};
 use crate::xserver::{self, Backend};
-use crate::{audio, hostbus, proc, session, util};
+use crate::{audio, hostbus, lockcheck, proc, session, util};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,7 +20,29 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+/// How long a lock on detach may take to be confirmed: NIRULOCK itself
+/// tries for 5 s to take the grabs from a busy desktop, plus its start.
+const LOCK_CONFIRM: Duration = Duration::from_secs(15);
+/// Failed passwords at the attach gate before it refuses for a while.
+const GATE_TRIES: u32 = 5;
+const GATE_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// The lock state of a desktop, in its record (`lock`).
+pub const LOCK_PENDING: &str = "pending";
+pub const LOCK_LOCKED: &str = "locked";
+/// The lock could not be confirmed: an attach must pass the password gate
+/// (`unlock`) before anything of the desktop is shown.
+pub const LOCK_UNVERIFIED: &str = "unverified";
+
+/// A lock confirmation running in a thread: its result and the pipe that
+/// wakes the event loop when it is there.
+struct LockCheck {
+    result: mpsc::Receiver<Result<(), String>>,
+    wake: RawFd,
+}
 
 struct Desktop {
     id: String,
@@ -36,6 +58,9 @@ struct Desktop {
     holder: Option<(i32, RawFd)>,
     detached_at: Option<Instant>,
     log: fs::File,
+    lock_check: Option<LockCheck>,
+    gate_failures: u32,
+    gate_closed_until: Option<Instant>,
 }
 
 macro_rules! logln {
@@ -292,7 +317,12 @@ impl Desktop {
         Ok(())
     }
 
+    /// Lock the detached desktop and confirm it in the background. Until
+    /// it is confirmed the record says `pending`; then `locked`, or
+    /// `unverified` when the lock screen could not take the input (fail
+    /// closed: the next attach needs the password).
     fn lock(&mut self) {
+        self.finish_lock_check(Duration::ZERO);
         let (program, args): (Option<PathBuf>, &[&str]) = match util::find_program("niructl") {
             Some(path) => (Some(path), &["lock", "--reason", "session"]),
             None => (
@@ -301,17 +331,167 @@ impl Desktop {
             ),
         };
         let Some(program) = program else {
-            logln!(
-                self,
-                "no niructl or nirulock: the detached desktop is not locked"
-            );
+            self.lock_unverified("no niructl or nirulock is installed");
             return;
         };
         let mut command = self.command(&program);
         command.args(args);
-        match proc::spawn(&mut command, &[]) {
-            Ok(_) => logln!(self, "locked on detach"),
-            Err(error) => logln!(self, "lock on detach failed: {error}"),
+        if let Err(error) = proc::spawn(&mut command, &[]) {
+            self.lock_unverified(&format!("cannot start {}: {error}", program.display()));
+            return;
+        }
+        let (read, write) = match pipe() {
+            Ok(fds) => fds,
+            Err(error) => {
+                self.lock_unverified(&error);
+                return;
+            }
+        };
+        let (sender, receiver) = mpsc::channel();
+        let display = self.paths.display.clone();
+        let xauthority = self.paths.xauthority.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lock-check".into())
+            .spawn(move || {
+                let result = lockcheck::wait_locked(&display, &xauthority, LOCK_CONFIRM);
+                let _ = sender.send(result);
+                unsafe {
+                    libc::write(write, b"!".as_ptr().cast(), 1);
+                    libc::close(write);
+                }
+            });
+        if let Err(error) = spawned {
+            close(read);
+            close(write);
+            self.lock_unverified(&format!("cannot confirm the lock: {error}"));
+            return;
+        }
+        self.record.lock = Some(LOCK_PENDING.into());
+        self.lock_check = Some(LockCheck {
+            result: receiver,
+            wake: read,
+        });
+        logln!(self, "lock on detach requested; confirming it");
+    }
+
+    fn lock_unverified(&mut self, why: &str) {
+        self.record.lock = Some(LOCK_UNVERIFIED.into());
+        logln!(
+            self,
+            "LOCK NOT CONFIRMED on detach: {why}; the next attach needs the account password"
+        );
+        hostbus::notify_host(
+            "Remote desktop not locked",
+            &format!(
+                "Your private desktop {} ({}) could not be locked ({why}). Nothing is shown to a client until your password is given.",
+                self.paths.display, self.id
+            ),
+        );
+    }
+
+    /// Collect the result of a running lock confirmation, waiting up to
+    /// `limit` for it (an attach waits; the event loop does not).
+    fn finish_lock_check(&mut self, limit: Duration) {
+        let Some(check) = self.lock_check.take() else {
+            return;
+        };
+        let result = if limit.is_zero() {
+            check.result.try_recv().ok()
+        } else {
+            check.result.recv_timeout(limit).ok()
+        };
+        match result {
+            Some(Ok(())) => {
+                close(check.wake);
+                self.record.lock = Some(LOCK_LOCKED.into());
+                logln!(
+                    self,
+                    "locked on detach (confirmed: the lock screen holds the pointer and keyboard)"
+                );
+            }
+            Some(Err(why)) => {
+                close(check.wake);
+                self.lock_unverified(&why);
+            }
+            None if limit.is_zero() => {
+                // Still running.
+                self.lock_check = Some(check);
+                return;
+            }
+            None => {
+                close(check.wake);
+                self.lock_unverified("the lock was not confirmed in time");
+            }
+        }
+        self.save();
+    }
+
+    /// The lock state an attach must honour, looked at now: a lock that
+    /// was confirmed but is gone (the lock screen crashed while nobody
+    /// watched) is unverified too.
+    fn lock_state_for_attach(&mut self) {
+        self.finish_lock_check(LOCK_CONFIRM + Duration::from_secs(1));
+        if self.record.lock.as_deref() == Some(LOCK_LOCKED) {
+            match lockcheck::check_display(&self.paths.display, &self.paths.xauthority) {
+                Ok(lockcheck::Seen::Locked) => {}
+                Ok(seen) => self.lock_unverified(&seen.describe()),
+                Err(error) => self.lock_unverified(&error),
+            }
+        }
+    }
+
+    /// The attach gate: the account password, checked with PAM by
+    /// `nirulock --check-password`, clears an unverified lock.
+    fn unlock(&mut self, password: Option<String>) -> Result<(), String> {
+        let mut password = password.unwrap_or_default();
+        let result = self.check_gate_password(&password);
+        // SAFETY: zeroes are valid UTF-8.
+        unsafe { password.as_bytes_mut().fill(0) };
+        result
+    }
+
+    fn check_gate_password(&mut self, password: &str) -> Result<(), String> {
+        if self.record.lock.as_deref() != Some(LOCK_UNVERIFIED) {
+            return Ok(());
+        }
+        if let Some(until) = self.gate_closed_until {
+            if Instant::now() < until {
+                return Err("too many wrong passwords; try again in a minute".into());
+            }
+            self.gate_closed_until = None;
+            self.gate_failures = 0;
+        }
+        if password.is_empty() || password.contains('\n') {
+            return Err("wrong password".into());
+        }
+        let program = util::find_program("nirulock")
+            .ok_or("cannot check the password: NIRULOCK is not installed")?;
+        let mut command = self.command(&program);
+        command.arg("--check-password");
+        match check_password(&mut command, password) {
+            Ok(0) => {
+                self.gate_failures = 0;
+                self.record.lock = None;
+                logln!(
+                    self,
+                    "unlocked at the attach gate with the account password"
+                );
+                self.save();
+                Ok(())
+            }
+            Ok(1) => {
+                self.gate_failures += 1;
+                logln!(self, "wrong password at the attach gate");
+                if self.gate_failures >= GATE_TRIES {
+                    self.gate_closed_until = Some(Instant::now() + GATE_COOLDOWN);
+                    return Err("too many wrong passwords; try again in a minute".into());
+                }
+                Err("wrong password".into())
+            }
+            Ok(code) => Err(format!(
+                "cannot check the password (nirulock --check-password exit {code}; NIRULOCK 0.39.2 or later is needed)"
+            )),
+            Err(error) => Err(format!("cannot check the password: {error}")),
         }
     }
 
@@ -321,6 +501,7 @@ impl Desktop {
         size: Option<&str>,
         client: Option<&str>,
     ) -> Result<(), String> {
+        self.lock_state_for_attach();
         if let Some(size) = size {
             if let Err(error) = self.resize(util::parse_size(size)?) {
                 self.record
@@ -445,7 +626,10 @@ impl Desktop {
         let mut line = String::new();
         let mut reader = BufReader::new(stream.try_clone().ok()?).take(64 * 1024);
         reader.read_line(&mut line).ok()?;
-        let request: Request = match serde_json::from_str(line.trim()) {
+        let parsed = serde_json::from_str::<Request>(line.trim());
+        // The line may carry the gate password.
+        unsafe { line.as_bytes_mut().fill(0) };
+        let mut request: Request = match parsed {
             Ok(request) => request,
             Err(_) => {
                 reply(&stream, Err("bad request".into()), None);
@@ -464,6 +648,7 @@ impl Desktop {
                 self.detach("detach command");
                 Ok(())
             }
+            "unlock" => self.unlock(request.password.take()),
             "resize" => match request.size.as_deref().map(util::parse_size) {
                 Some(Ok(size)) => {
                     let result = self.resize(size);
@@ -479,8 +664,55 @@ impl Desktop {
             }
             other => Err(format!("unknown command {other}")),
         };
+        let attached_locked = request.cmd == "attach"
+            && result.is_ok()
+            && self.record.lock.as_deref() == Some(LOCK_LOCKED);
         reply(&stream, result, Some(&self.record));
+        if attached_locked {
+            // The client now sees the lock screen and unlocks it there.
+            self.record.lock = None;
+            self.save();
+        }
         stop
+    }
+}
+
+/// Run `nirulock --check-password` with `password` on its standard input;
+/// its exit code (0 accepted, 1 refused, 2 error).
+fn check_password(command: &mut Command, password: &str) -> Result<i32, String> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = proc::spawn(command, &[]).map_err(|error| error.to_string())?;
+    let pid = child.id() as i32;
+    if let Some(mut stdin) = child.stdin.take() {
+        let mut line = Vec::with_capacity(password.len() + 1);
+        line.extend_from_slice(password.as_bytes());
+        line.push(b'\n');
+        let _ = stdin.write_all(&line);
+        line.fill(0);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut status = 0;
+        let result = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if result == pid {
+            return if libc::WIFEXITED(status) {
+                Ok(libc::WEXITSTATUS(status))
+            } else {
+                Err("the password check was killed".into())
+            };
+        }
+        if result < 0 {
+            return Err("lost the password check".into());
+        }
+        if Instant::now() >= deadline {
+            util::kill(pid, libc::SIGKILL);
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            return Err("the password check timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -697,6 +929,9 @@ fn start(id: &str, dir: PathBuf, size: (u32, u32), log: fs::File) -> Result<Desk
         holder: None,
         detached_at: Some(Instant::now()),
         log,
+        lock_check: None,
+        gate_failures: 0,
+        gate_closed_until: None,
     };
     desktop.env = session::base_env(id, &desktop.paths);
     macro_rules! tryd {
@@ -764,6 +999,7 @@ fn event_loop(desktop: &mut Desktop, signals: RawFd, listener: UnixListener) {
     let watch = watch_dir(&desktop.paths.dir);
     let why = loop {
         let holder_fd = desktop.holder.map(|(_, fd)| fd).unwrap_or(-1);
+        let lock_fd = desktop.lock_check.as_ref().map(|c| c.wake).unwrap_or(-1);
         let mut fds = [
             libc::pollfd {
                 fd: signals,
@@ -782,6 +1018,11 @@ fn event_loop(desktop: &mut Desktop, signals: RawFd, listener: UnixListener) {
             },
             libc::pollfd {
                 fd: holder_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: lock_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -856,6 +1097,9 @@ fn event_loop(desktop: &mut Desktop, signals: RawFd, listener: UnixListener) {
         }
         if holder_fd >= 0 && fds[3].revents != 0 {
             desktop.detach("the client went away");
+        }
+        if lock_fd >= 0 && fds[4].revents != 0 {
+            desktop.finish_lock_check(Duration::from_secs(1));
         }
     };
     drop(listener);

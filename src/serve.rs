@@ -23,7 +23,7 @@ use crate::proto::{
 use crate::tiles::Tiles;
 use crate::util::{now_secs, runtime_dir, sanitize};
 use crate::wake::{self, Waker};
-use crate::{agent, audio, clipboard, desktop, files, lossless, session};
+use crate::{agent, audio, clipboard, desktop, files, gate, lossless, session};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
@@ -296,6 +296,47 @@ fn run_session(
         std::thread::spawn(move || agent::notify(&body));
     }
 
+    // An own desktop whose lock on detach could not be confirmed fails
+    // closed: nothing of it is captured, shown or touched until the
+    // account password has passed the gate.
+    let mut first_id = 1;
+    if let Some(desktop) = target
+        .desktop
+        .as_ref()
+        .filter(|desktop| desktop.needs_gate())
+    {
+        agent::log_line(&format!(
+            "v2 session {session_id}: desktop {} was not confirmed locked; password gate",
+            desktop.id
+        ));
+        match gate::run(
+            input,
+            &sender,
+            encoder.as_mut(),
+            width,
+            height,
+            desktop,
+            capture.connection(),
+        ) {
+            Ok(next) => {
+                agent::log_line(&format!("v2 session {session_id}: password gate passed"));
+                first_id = next;
+            }
+            Err(reason) => {
+                sender.send(Frame::new(Channel::Control, kind::BYE, Vec::new()));
+                sender.close();
+                let _ = writer.join();
+                desktop::detach(desktop);
+                let _ = std::fs::remove_file(record_path(std::process::id()));
+                agent::log_line(&format!(
+                    "v2 session {session_id} from {who} ended: {reason}"
+                ));
+                agent::notify(&format!("Remote session from {who} ended"));
+                return Err(SessionError::Ended(reason));
+            }
+        }
+    }
+
     // Reader thread.
     let (events_tx, events_rx) = mpsc::channel::<HostEvent>();
     let last_rx = Arc::new(AtomicU64::new(0));
@@ -419,7 +460,7 @@ fn run_session(
         sender: &sender,
         picture: Yuv420::new(width, height),
         tiles: Tiles::new(width, height, Instant::now()),
-        next_id: 1,
+        next_id: first_id,
         force_key: true,
         stats: Stats::default(),
         locker,

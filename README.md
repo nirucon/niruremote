@@ -57,6 +57,10 @@ still runs 0.2 is reached through the old x11vnc path automatically.
 - The lock screen is respected: a locked host shows NIRULOCK in the stream and
   NIRUREMOTE never unlocks it. The host gets a notification when a session
   starts and ends.
+- An own desktop locks when you leave it, and the lock is confirmed. If it
+  cannot be (an application keeps a grab NIRULOCK cannot break), nothing of the
+  desktop is shown at the next attach until your account password passes a
+  gate (PAM).
 - Hardened SSH (`BatchMode=yes`, `StrictHostKeyChecking=yes`, no forwarding or
   connection sharing from user config); everything runs as the logged-in user,
   never root. Threat model: [docs/SECURITY.md](docs/SECURITY.md).
@@ -312,6 +316,10 @@ niruremote connect HOST --print
   automatically. Otherwise unlock the SSH key or add it on the host.
 - **`not-installed`**: install NIRUREMOTE in `/usr/local/bin` on the host.
 - **Locked screen**: you see NIRULOCK; type the account password in the viewer.
+- **"This desktop could not be locked when it was left"**: the own desktop's
+  lock was not confirmed. Type the account password and press Enter; the
+  desktop appears after PAM accepts it. The desktop log says why
+  (`LOCK NOT CONFIRMED`).
 - **Choppy or blurry picture**: open the overlay (Ctrl+Alt+Shift+S). A thin or
   slow link lowers frame rate and quality first; text sharpens when it stops
   moving. `niruremote doctor` shows whether the GPU codec is used.

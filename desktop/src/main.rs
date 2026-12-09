@@ -10,6 +10,7 @@ mod audio;
 mod config;
 mod dbus;
 mod hostbus;
+mod lockcheck;
 mod proc;
 mod session;
 mod state;
@@ -96,6 +97,7 @@ fn run() -> Result<(), String> {
         "start" => cmd_start(args),
         "attach" => cmd_attach(args),
         "detach" => cmd_simple(args, "detach"),
+        "unlock" => cmd_unlock(args),
         "resize" => cmd_resize(args),
         "stop" => cmd_stop(args),
         "list" => cmd_list(args),
@@ -124,6 +126,7 @@ Usage:
   niruremote-desktop start [--size WxH] [--attach] [--pid PID] [--json]
   niruremote-desktop attach [ID] [--size WxH] [--pid PID] [--json]
   niruremote-desktop detach [ID] [--json]
+  niruremote-desktop unlock [ID] [--json]   (password on standard input)
   niruremote-desktop resize [ID] WxH [--json]
   niruremote-desktop stop ID|all [--json]
   niruremote-desktop list [--json]
@@ -131,7 +134,10 @@ Usage:
 
 A desktop runs NIRUWM on its own X server that no screen shows. It keeps
 running when the client leaves (detach) and stops after the idle timeout
-(default 24 h) or with stop. attach marks it in use by PID (default: the
+(default 24 h) or with stop. A detach locks it (lock_on_detach) and
+confirms that the lock screen holds the input; when it cannot (an
+application keeps a grab), the desktop is \"unverified\" and NIRUREMOTE
+shows nothing of it until unlock has checked the account password. attach marks it in use by PID (default: the
 calling process) and detaches by itself when that process ends.
 start --attach attaches the existing desktop when the limit is reached.
 
@@ -187,6 +193,7 @@ fn attach_request(id: &str, size: Option<String>, pid: i32) -> Result<Record, St
             pid: Some(pid),
             size,
             client: client_text(),
+            ..Default::default()
         },
         Duration::from_secs(20),
     )?;
@@ -266,9 +273,40 @@ fn cmd_simple(mut args: Args, cmd: &str) -> Result<(), String> {
             pid: None,
             size: None,
             client: None,
+            ..Default::default()
         },
         Duration::from_secs(10),
     )?;
+    print_record(&reply.record.unwrap_or(target), json)
+}
+
+/// `unlock [ID]`: the attach gate of a desktop whose lock could not be
+/// confirmed. The password is read from standard input (one line), never
+/// from the command line.
+fn cmd_unlock(mut args: Args) -> Result<(), String> {
+    use std::io::Read;
+    let json = args.flag("--json");
+    let id = args.positional();
+    args.done()?;
+    let target = state::find(id.as_deref())?;
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .take(4096)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("cannot read the password: {error}"))?;
+    let end = raw.iter().position(|b| *b == b'\n').unwrap_or(raw.len());
+    let password = String::from_utf8(raw[..end].to_vec()).unwrap_or_default();
+    raw.fill(0);
+    let result = state::request(
+        &target.id,
+        &Request {
+            cmd: "unlock".into(),
+            password: Some(password),
+            ..Default::default()
+        },
+        Duration::from_secs(40),
+    );
+    let reply = result?;
     print_record(&reply.record.unwrap_or(target), json)
 }
 
@@ -289,6 +327,7 @@ fn cmd_resize(mut args: Args) -> Result<(), String> {
             pid: None,
             size: Some(size),
             client: None,
+            ..Default::default()
         },
         Duration::from_secs(20),
     )?;
@@ -310,6 +349,7 @@ fn cmd_stop(mut args: Args) -> Result<(), String> {
             pid: None,
             size: None,
             client: None,
+            ..Default::default()
         };
         if let Err(error) = state::request(&target.id, &request, Duration::from_secs(10)) {
             // A supervisor that does not answer is stopped by signal.

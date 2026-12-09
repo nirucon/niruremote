@@ -8,8 +8,15 @@
 # the test checks host sessions, audio from the desktop's private PipeWire
 # (written to a file on the viewer side, never played), resizing with the
 # viewer window, detach when the viewer quits, and re-attach with the
-# desktop's windows intact. The desktop is stopped at the end.
+# desktop's windows intact, then lock on detach while an application holds
+# the grabs (unverified + password gate; popup menu broken + confirmed).
+# The desktop is stopped at the end.
 set -euo pipefail
+
+# Displays; E2E_HOST_DISPLAY, E2E_VIEW_DISPLAY and E2E_DESKTOP_DISPLAYS override them.
+export HOST_DISPLAY=${E2E_HOST_DISPLAY:-600}
+export VIEW_DISPLAY=${E2E_VIEW_DISPLAY:-601}
+export DESKTOP_DISPLAYS=${E2E_DESKTOP_DISPLAYS:-610-619}
 
 DELAY=0
 export RATE=0
@@ -28,11 +35,33 @@ if [ -z "${INSIDE:-}" ]; then
         "$0" --inside --delay "$DELAY" --bin "$BIN"
 fi
 
-export NIRUREMOTE_DESKTOP_DISPLAYS=610-619 NIRUREMOTE_NOTIFY=off
-export EXTRA_ENV="NIRUREMOTE_DESKTOP_DISPLAYS=610-619"
+export NIRUREMOTE_DESKTOP_DISPLAYS=${DESKTOP_DISPLAYS} NIRUREMOTE_NOTIFY=off
+# Lock on detach: the supervisor finds niructl/nirulock in PATH. A fake
+# niructl runs the NIRULOCK under test (E2E_NIRULOCK, else the installed
+# one) and a fake `nirulock --check-password` accepts "e2e-secret" only, so
+# the attach gate can be tested without the account password.
+FAKEBIN_REL=fakebin
+export EXTRA_ENV="NIRUREMOTE_DESKTOP_DISPLAYS=${DESKTOP_DISPLAYS} PATH=@WORK@/$FAKEBIN_REL:/usr/local/bin:/usr/bin:/bin"
 # shellcheck source=/dev/null
 source "$HERE/e2e-lib.sh"
 DESKTOP_BIN="$BIN/niruremote-desktop"
+REAL_LOCK="${E2E_NIRULOCK:-$(command -v nirulock || true)}"
+mkdir -p "$WORK/$FAKEBIN_REL"
+cat >"$WORK/$FAKEBIN_REL/niructl" <<FAKE
+#!/bin/sh
+[ "\$1" = lock ] || exit 2
+exec "$WORK/$FAKEBIN_REL/nirulock" --lock --reason session
+FAKE
+cat >"$WORK/$FAKEBIN_REL/nirulock" <<FAKE
+#!/bin/sh
+if [ "\$1" = --check-password ]; then
+    read -r pw
+    [ "\$pw" = e2e-secret ] && exit 0
+    exit 1
+fi
+exec "$REAL_LOCK" "\$@"
+FAKE
+chmod +x "$WORK/$FAKEBIN_REL/niructl" "$WORK/$FAKEBIN_REL/nirulock"
 fail() {
     echo "FAIL: $*"
     [ -n "${DEBUG:-}" ] && { cat "$WORK/authorized_keys" "$WORK/sshd.log"; NIRUREMOTE_SSH='' "$WORK/ssh" -- 127.0.0.1 niruremote probe --json </dev/null 2>&1 | head -c 800; }
@@ -44,7 +73,7 @@ field() { python3 -c "import json,sys; d=json.load(sys.stdin); d=d[0] if isinsta
 
 start_viewer() {
     NIRUREMOTE_SSH="$WORK/ssh" NIRUREMOTE_TRACE=1 NIRUREMOTE_AUDIO_OUT="$WORK/audio-$1.raw" \
-        DISPLAY=:601 "$BIN/niruremote-viewer" --host 127.0.0.1 --name e2e --kind desktop \
+        DISPLAY=:${VIEW_DISPLAY} "$BIN/niruremote-viewer" --host 127.0.0.1 --name e2e --kind desktop \
         --timeout 10 >"$WORK/viewer-$1.log" 2>&1 &
     VIEWER=$!
     PIDS+=("$VIEWER")
@@ -56,7 +85,7 @@ start_viewer() {
     cat "$WORK/viewer-$1.log"; fail "viewer $1 showed no picture"
 }
 
-Xvfb :601 -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
+Xvfb ":${VIEW_DISPLAY}" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 PIDS+=($!)
 sleep 1
 
@@ -105,8 +134,8 @@ sleep 1
 
 # Resize: the desktop follows the viewer window.
 if [ "$(echo "$LIST" | field 'd.get("resizable")')" = True ]; then
-    WIN=$(DISPLAY=:601 xdotool search --class niruremote-viewer | head -1)
-    DISPLAY=:601 xdotool windowsize "$WIN" 1280 720
+    WIN=$(DISPLAY=:${VIEW_DISPLAY} xdotool search --class niruremote-viewer | head -1)
+    DISPLAY=:${VIEW_DISPLAY} xdotool windowsize "$WIN" 1280 720
     for _ in $(seq 1 30); do
         SIZE=$("$DESKTOP_BIN" list --json | field 'd["size"]')
         [ "$SIZE" = 1280x720 ] && break
@@ -138,7 +167,92 @@ LIST=$("$DESKTOP_BIN" list --json)
 DISPLAY=$DISP XAUTHORITY=$XAUTH xdotool search --name e2e-keep >/dev/null || fail "window lost across detach"
 echo "ok    re-attached to $ID with its windows intact"
 
-kill "$VIEWER"
+echo "== lock on detach while an application holds the grabs"
+HOLD="$BIN/examples/hold_grab"
+SERVE_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/niruremote/x11vnc.log"
+lockstate() { "$DESKTOP_BIN" list --json | field 'd.get("lock")'; }
+wait_lock() {
+    for _ in $(seq 1 100); do [ "$(lockstate)" = "$1" ] && return 0; sleep 0.25; done
+    return 1
+}
+hold() {
+    DISPLAY=$DISP XAUTHORITY=$XAUTH "$HOLD" "$1" >"$WORK/hold-$1.log" 2>&1 &
+    HOLDER=$!
+    PIDS+=("$HOLDER")
+    for _ in $(seq 1 50); do grep -q grabbed "$WORK/hold-$1.log" && return 0; sleep 0.1; done
+    fail "the $1 grab helper did not grab"
+}
+type_viewer() {
+    local win
+    win=$(DISPLAY=:${VIEW_DISPLAY} xdotool search --class niruremote-viewer | head -1)
+    DISPLAY=:${VIEW_DISPLAY} xdotool windowfocus "$win"
+    sleep 0.3
+    DISPLAY=:${VIEW_DISPLAY} xdotool type --delay 30 "$1"
+    DISPLAY=:${VIEW_DISPLAY} xdotool key Return
+}
+serve_said() {
+    for _ in $(seq 1 40); do
+        tail -n 30 "$SERVE_LOG" 2>/dev/null | grep -q "$1" && return 0
+        sleep 0.25
+    done
+    return 1
+}
+if [ ! -x "$HOLD" ] || [ -z "$REAL_LOCK" ]; then
+    echo "skip  lock on detach (build the examples; needs NIRULOCK 0.39.2)"
+else
+    DESKTOP_LOG="$(dirname "$(echo "$LIST" | field 'd["runtime_dir"]')")/desktop.log"
+    grep -q "locked on detach (confirmed" "$DESKTOP_LOG" \
+        || fail "the plain detach above was not confirmed locked"
+    echo "ok    the plain detach was confirmed locked"
+    # End that lock screen (only the one on this desktop's display).
+    for pid in $(pgrep -x nirulock || true); do
+        { tr '\0' '\n' <"/proc/$pid/environ"; } 2>/dev/null | grep -qx "DISPLAY=$DISP" && kill "$pid"
+    done
+    sleep 1
+    # A: a grab NIRULOCK cannot break (root window, Escape ignored). The
+    # lock must not be reported as done and the desktop must fail closed.
+    hold root
+    T0=$(date +%s.%N)
+    LOG_AT=$(wc -l <"$DESKTOP_LOG")
+    kill "$VIEWER"
+    wait_lock unverified || fail "lock state $(lockstate), not unverified, with an unbreakable grab"
+    echo "ok    unbreakable grab: lock reported unverified after $(python3 -c "print(round($(date +%s.%N)-$T0,1))") s, never as locked"
+    tail -n +"$((LOG_AT + 1))" "$DESKTOP_LOG" | grep -q "LOCK NOT CONFIRMED" \
+        || fail "the desktop log does not say the lock was not confirmed"
+    if tail -n +"$((LOG_AT + 1))" "$DESKTOP_LOG" | grep -q "locked on detach (confirmed"; then
+        fail "the desktop log claims a confirmed lock"
+    fi
+    echo "ok    the desktop log says LOCK NOT CONFIRMED"
+    start_viewer 3
+    [ "$(lockstate)" = unverified ] || fail "attach cleared the unverified lock without a password"
+    serve_said "password gate" || fail "serve did not start the password gate"
+    echo "ok    re-attach shows the password gate; the desktop stays unverified"
+    if [ -n "${E2E_SHOTS:-}" ]; then
+        sleep 1
+        xwd -root -display ":${VIEW_DISPLAY}" -out "$E2E_SHOTS/gate.xwd" 2>/dev/null || true
+    fi
+    type_viewer wrong-password
+    sleep 1.5
+    [ "$(lockstate)" = unverified ] || fail "a wrong password opened the gate"
+    serve_said "gate passed" && fail "a wrong password passed the gate"
+    echo "ok    a wrong password keeps the gate closed"
+    type_viewer e2e-secret
+    for _ in $(seq 1 40); do [ "$(lockstate)" = None ] && break; sleep 0.25; done
+    [ "$(lockstate)" = None ] || fail "the right password did not open the gate (state $(lockstate))"
+    serve_said "password gate passed" || fail "serve did not pass the gate"
+    echo "ok    the account password opens the gate; the session continues"
+    kill "$HOLDER"
+    # B: an open menu holds the grabs. NIRULOCK breaks it and the lock is
+    # confirmed: the lock screen holds the pointer and keyboard.
+    hold popup
+    T0=$(date +%s.%N)
+    kill "$VIEWER"
+    wait_lock locked || fail "lock state $(lockstate), not locked, with a popup menu holding the grabs"
+    echo "ok    popup menu grab: lock confirmed after $(python3 -c "print(round($(date +%s.%N)-$T0,1))") s"
+    kill "$HOLDER" 2>/dev/null || true
+fi
+
+kill "$VIEWER" 2>/dev/null || true
 sleep 1
 "$DESKTOP_BIN" stop "$ID" >/dev/null
 echo "== desktop e2e passed"

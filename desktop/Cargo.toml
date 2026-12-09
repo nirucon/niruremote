@@ -1,6 +1,6 @@
 [package]
 name = "niruremote-desktop"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.85"
 description = "Private headless NIRUX desktops for NIRUREMOTE (own desktop session kind)"
@@ -13,5 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+x11rb = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

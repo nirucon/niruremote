@@ -89,6 +89,21 @@ current user.
   keyring is never unlocked from a remote desktop.
 - A detached desktop locks by default (`lock_on_detach`) and stops after
   `idle_timeout` (24 h). NIRUREMOTE never unlocks it.
+- The lock is confirmed, not assumed: after a detach the supervisor checks on
+  the desktop's X server that NIRULOCK published `_NIRU_LOCK_READY` with a
+  live window and that the pointer and keyboard are both grabbed (a probe
+  grab must fail). NIRULOCK 0.39.2 takes the grabs from a busy desktop (an
+  open menu) by releasing held buttons, pressing Escape and unmapping popups;
+  it never kills a program. If the lock is still not confirmed after 15 s the
+  desktop is `unverified` and fails closed: the next attach shows only a
+  password gate that `serve` draws itself. No frame of the desktop is
+  captured and no input, clipboard, file or sound reaches it until the
+  account password has been checked by PAM (`nirulock --check-password`,
+  the nirulock service). Five wrong passwords end the session; the
+  supervisor then refuses for a minute. The password travels inside the SSH
+  channel and over stdin and the 0600 control socket, never in argv or a
+  log. A confirmed lock is checked again at attach: a lock screen that died
+  while nobody watched counts as unverified.
 - Nothing is left behind on stop: processes, sockets, the X lock and the
   runtime directory are removed. See [DESKTOP.md](DESKTOP.md).
 
