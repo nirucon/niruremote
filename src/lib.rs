@@ -1,0 +1,27 @@
+//! NIRUREMOTE: remote desktop for the NIRUX suite over Tailscale and SSH.
+//!
+//! One library, two programs: `niruremote` (CLI, host agent, protocol v2
+//! streamer) and `niruremote-viewer` (the native viewer window).
+#![allow(clippy::new_without_default)]
+
+pub mod adapt;
+pub mod agent;
+pub mod client;
+pub mod codec;
+pub mod convert;
+pub mod events;
+pub mod json;
+pub mod link;
+pub mod lossless;
+pub mod proto;
+pub mod session;
+pub mod ssh;
+pub mod state;
+pub mod tailscale;
+pub mod tiles;
+pub mod util;
+pub mod viewer;
+pub mod viewer_app;
+pub mod x11vnc;
+
+pub use viewer_app::main as viewer_main;

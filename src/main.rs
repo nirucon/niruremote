@@ -1,16 +1,5 @@
-mod agent;
-mod client;
-mod events;
-mod json;
-mod session;
-mod ssh;
-mod state;
-mod tailscale;
-mod util;
-mod viewer;
-mod x11vnc;
-
-use client::ConnectOptions;
+use niruremote::client::ConnectOptions;
+use niruremote::{agent, client};
 use std::process::ExitCode;
 use std::time::Duration;
 
