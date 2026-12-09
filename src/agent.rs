@@ -590,20 +590,22 @@ pub fn setup(run: bool) -> Result<(), String> {
     );
     println!("state:      {}", local.state);
 
-    let missing_backend = !local.backend.installed;
-    let missing_viewer = viewer::find_vnc().is_none();
-    if !missing_backend && !missing_viewer {
-        println!("All local packages needed for a Linux desktop host are installed.");
+    let missing = missing_components();
+    for component in COMPONENTS {
+        let state = if missing.contains(&component.key) {
+            "missing"
+        } else {
+            "ok"
+        };
+        println!("{:<11} {state:<8} {}", component.key, component.purpose);
+    }
+    if missing.is_empty() {
+        println!("Everything NIRUREMOTE uses is installed.");
         return Ok(());
     }
-
-    let Some(mut plan) = package_plan() else {
-        if missing_backend {
-            println!("Install x11vnc with your package manager.");
-        }
-        if missing_viewer {
-            println!("{}", viewer::vnc_install_hint());
-        }
+    let family = os_family();
+    let Some(mut plan) = package_plan_for(&family, &missing) else {
+        println!("Install the missing parts with your package manager.");
         return Ok(());
     };
     adjust_privilege(&mut plan)?;
@@ -622,8 +624,135 @@ pub fn setup(run: bool) -> Result<(), String> {
             return Err(format!("package command failed with {status}"));
         }
         println!("Package installation finished. Re-run `niruremote setup` to verify.");
+    } else {
+        println!("Run `niruremote setup --run` to install them (sudo asks for your password).");
     }
     Ok(())
+}
+
+pub struct Component {
+    pub key: &'static str,
+    pub purpose: &'static str,
+}
+
+pub const COMPONENTS: &[Component] = &[
+    Component {
+        key: "dummy-x",
+        purpose: "Xorg dummy driver: own desktops that follow the viewer size",
+    },
+    Component {
+        key: "pw-cat",
+        purpose: "PipeWire tools: sound from the host",
+    },
+    Component {
+        key: "opus",
+        purpose: "libopus: sound compression",
+    },
+    Component {
+        key: "freerdp",
+        purpose: "FreeRDP: Windows and GNOME/KDE Wayland hosts",
+    },
+    Component {
+        key: "vncviewer",
+        purpose: "TigerVNC viewer: macOS hosts and NIRUREMOTE 0.2 hosts",
+    },
+];
+
+/// The Xorg dummy video driver (own desktops resize with it; without it
+/// they fall back to a fixed-size Xvfb).
+pub fn dummy_driver() -> Option<String> {
+    for dir in [
+        "/usr/lib/xorg/modules/drivers",
+        "/usr/lib64/xorg/modules/drivers",
+        "/usr/lib/x86_64-linux-gnu/xorg/modules/drivers",
+        "/usr/local/lib/xorg/modules/drivers",
+    ] {
+        let path = std::path::Path::new(dir).join("dummy_drv.so");
+        if path.exists() {
+            return Some(path.display().to_string());
+        }
+    }
+    None
+}
+
+pub fn missing_components() -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if dummy_driver().is_none() {
+        missing.push("dummy-x");
+    }
+    if find_in_path("pw-cat").is_none() {
+        missing.push("pw-cat");
+    }
+    if !crate::audio::available() {
+        missing.push("opus");
+    }
+    if viewer::find_rdp().is_none() {
+        missing.push("freerdp");
+    }
+    if viewer::find_vnc().is_none() {
+        missing.push("vncviewer");
+    }
+    missing
+}
+
+fn os_family() -> String {
+    let Ok(release) = std::fs::read_to_string("/etc/os-release") else {
+        return String::new();
+    };
+    let mut id = String::new();
+    let mut like = String::new();
+    for line in release.lines() {
+        if let Some(value) = line.strip_prefix("ID=") {
+            id = value.trim_matches('"').to_lowercase();
+        } else if let Some(value) = line.strip_prefix("ID_LIKE=") {
+            like = value.trim_matches('"').to_lowercase();
+        }
+    }
+    format!("{id} {like}")
+}
+
+/// Package names per component and distribution family.
+fn package_name(family: &str, component: &str) -> Option<&'static str> {
+    let debian = family.contains("debian") || family.contains("ubuntu");
+    let fedora = family.contains("fedora") || family.contains("rhel");
+    let suse = family.contains("suse");
+    Some(match component {
+        "dummy-x" if debian => "xserver-xorg-video-dummy",
+        "dummy-x" if fedora => "xorg-x11-drv-dummy",
+        "dummy-x" => "xf86-video-dummy",
+        "pw-cat" if debian => "pipewire-bin",
+        "pw-cat" if fedora => "pipewire-utils",
+        "pw-cat" if suse => "pipewire-tools",
+        "pw-cat" => "pipewire",
+        "opus" if debian || suse => "libopus0",
+        "opus" => "opus",
+        "freerdp" if debian => "freerdp3-x11",
+        "freerdp" if fedora || suse => "freerdp",
+        "freerdp" => "freerdp",
+        "vncviewer" if debian => "tigervnc-viewer",
+        "vncviewer" => "tigervnc",
+        _ => return None,
+    })
+}
+
+fn package_plan_for(family: &str, missing: &[&str]) -> Option<Vec<String>> {
+    let mut args: Vec<&str> = if family.contains("arch") {
+        vec!["sudo", "pacman", "-S", "--needed", "--noconfirm"]
+    } else if family.contains("void") {
+        vec!["sudo", "xbps-install", "-Sy"]
+    } else if family.contains("fedora") || family.contains("rhel") {
+        vec!["sudo", "dnf", "install", "-y"]
+    } else if family.contains("suse") {
+        vec!["sudo", "zypper", "install", "-y"]
+    } else if family.contains("debian") || family.contains("ubuntu") {
+        vec!["sudo", "apt-get", "install", "-y"]
+    } else {
+        return None;
+    };
+    for component in missing {
+        args.push(package_name(family, component)?);
+    }
+    Some(args.into_iter().map(str::to_string).collect())
 }
 
 fn adjust_privilege(plan: &mut Vec<String>) -> Result<(), String> {
@@ -645,56 +774,30 @@ fn adjust_privilege(plan: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn package_plan() -> Option<Vec<String>> {
-    let release = std::fs::read_to_string("/etc/os-release").ok()?;
-    let mut id = String::new();
-    let mut like = String::new();
-    for line in release.lines() {
-        if let Some(value) = line.strip_prefix("ID=") {
-            id = value.trim_matches('"').to_lowercase();
-        } else if let Some(value) = line.strip_prefix("ID_LIKE=") {
-            like = value.trim_matches('"').to_lowercase();
-        }
-    }
-    let family = format!("{id} {like}");
-    package_plan_for(&family)
-}
-
-fn package_plan_for(family: &str) -> Option<Vec<String>> {
-    let args: Vec<&str> = if family.contains("arch") {
-        vec![
-            "sudo",
-            "pacman",
-            "-S",
-            "--needed",
-            "--noconfirm",
-            "x11vnc",
-            "tigervnc",
-        ]
-    } else if family.contains("void") {
-        vec!["sudo", "xbps-install", "-Sy", "x11vnc", "tigervnc"]
-    } else if family.contains("fedora") || family.contains("rhel") {
-        vec!["sudo", "dnf", "install", "-y", "x11vnc", "tigervnc"]
-    } else if family.contains("suse") {
-        vec!["sudo", "zypper", "install", "-y", "x11vnc", "tigervnc"]
-    } else if family.contains("debian") || family.contains("ubuntu") {
-        vec![
-            "sudo",
-            "apt-get",
-            "install",
-            "-y",
-            "x11vnc",
-            "tigervnc-viewer",
-        ]
-    } else {
-        return None;
-    };
-    Some(args.into_iter().map(str::to_string).collect())
-}
-
 pub fn doctor() -> Result<(), String> {
     let local = probe();
     println!("niruremote {}", local.agent_version);
+    println!(
+        "dummy-x:    {}",
+        dummy_driver().unwrap_or_else(|| "missing (own desktops use a fixed-size Xvfb)".into())
+    );
+    println!(
+        "desktop:    {}",
+        crate::desktop::binary()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "niruremote-desktop missing (no own desktops)".into())
+    );
+    for (name, value) in crate::codec::describe() {
+        println!("{:<11} {value}", format!("{name}:"));
+    }
+    println!(
+        "audio:      {}",
+        match (find_in_path("pw-cat").is_some(), crate::audio::available()) {
+            (true, true) => "pw-cat + libopus",
+            (false, _) => "pw-cat missing (no sound)",
+            (true, false) => "libopus missing (no sound)",
+        }
+    );
     println!("os:         {}", std::env::consts::OS);
     println!("host:       {}", local.hostname);
     println!("user:       {}", local.user);
@@ -760,18 +863,19 @@ mod tests {
 
     #[test]
     fn package_plans_cover_the_required_platforms() {
-        let debian = package_plan_for("ubuntu debian").unwrap();
+        let all = ["dummy-x", "pw-cat", "opus", "freerdp", "vncviewer"];
+        let debian = package_plan_for("ubuntu debian", &all).unwrap();
         assert_eq!(debian[1], "apt-get");
+        assert!(debian.iter().any(|argument| argument == "xserver-xorg-video-dummy"));
         assert!(debian.iter().any(|argument| argument == "tigervnc-viewer"));
 
-        let arch = package_plan_for("arch").unwrap();
+        let arch = package_plan_for("arch", &all).unwrap();
         assert_eq!(arch[1], "pacman");
-        assert!(arch.iter().any(|argument| argument == "tigervnc"));
+        assert!(arch.iter().any(|argument| argument == "xf86-video-dummy"));
 
-        let void = package_plan_for("void").unwrap();
-        assert_eq!(void[1], "xbps-install");
-        assert!(void.iter().any(|argument| argument == "tigervnc"));
+        let void = package_plan_for("void", &["dummy-x"]).unwrap();
+        assert_eq!(void[1..], ["xbps-install", "-Sy", "xf86-video-dummy"]);
 
-        assert!(package_plan_for("plan9").is_none());
+        assert!(package_plan_for("plan9", &all).is_none());
     }
 }

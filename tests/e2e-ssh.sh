@@ -14,12 +14,16 @@
 set -euo pipefail
 
 DELAY=0
+RATE=0
+WORKLOAD=move
 SECONDS_PHASE=10
 BIN="$(cd "$(dirname "$0")/.." && pwd)/target/release"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 while [ $# -gt 0 ]; do
     case "$1" in
         --delay) DELAY="$2"; shift 2 ;;
+        --rate) RATE="$2"; shift 2 ;;
+        --workload) WORKLOAD="$2"; shift 2 ;;
         --bin) BIN="$2"; shift 2 ;;
         --seconds) SECONDS_PHASE="$2"; shift 2 ;;
         --inside) shift; INSIDE=1 ;;
@@ -29,55 +33,11 @@ done
 
 if [ -z "${INSIDE:-}" ]; then
     exec unshare --user --map-current-user --net --keep-caps \
-        "$0" --inside --delay "$DELAY" --bin "$BIN" --seconds "$SECONDS_PHASE"
+        "$0" --inside --delay "$DELAY" --rate "$RATE" --workload "$WORKLOAD" \
+        --bin "$BIN" --seconds "$SECONDS_PHASE"
 fi
 
-for tool in Xvfb xterm xdotool /usr/sbin/sshd ssh-keygen python3; do
-    command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
-done
-
-WORK="$(mktemp -d /tmp/niruremote-e2e.XXXXXX)"
-PIDS=()
-cleanup() {
-    for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
-    wait 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-ip link set lo up
-if [ "$DELAY" -gt 0 ]; then
-    tc qdisc add dev lo root netem delay "${DELAY}ms"
-fi
-
-# Private sshd: key only, forced gate command, loopback of this namespace.
-ssh-keygen -q -t ed25519 -N '' -f "$WORK/host_key"
-ssh-keygen -q -t ed25519 -N '' -f "$WORK/client_key"
-PORT=2222
-cat >"$WORK/sshd_config" <<EOF
-Port $PORT
-ListenAddress 127.0.0.1
-HostKey $WORK/host_key
-AuthorizedKeysFile $WORK/authorized_keys
-PidFile $WORK/sshd.pid
-UsePAM no
-StrictModes no
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-AllowTcpForwarding no
-X11Forwarding no
-EOF
-printf 'command="env NIRUREMOTE_DISPLAY=:600 NIRUREMOTE_NOTIFY=off NIRUREMOTE_TRACE_FILE=%s/serve.trace %s/niruremote gate",restrict %s\n' \
-    "$WORK" "$BIN" "$(cat "$WORK/client_key.pub")" >"$WORK/authorized_keys"
-printf '[127.0.0.1]:%s %s\n' "$PORT" "$(cut -d' ' -f1,2 "$WORK/host_key.pub")" >"$WORK/known_hosts"
-/usr/sbin/sshd -D -e -f "$WORK/sshd_config" 2>"$WORK/sshd.log" &
-PIDS+=($!)
-cat >"$WORK/ssh" <<EOF
-#!/bin/sh
-exec ssh -F /dev/null -i $WORK/client_key -o IdentitiesOnly=yes -o IdentityAgent=none \
-    -o UserKnownHostsFile=$WORK/known_hosts -p $PORT "\$@"
-EOF
-chmod +x "$WORK/ssh"
+source "$HERE/e2e-lib.sh"
 
 Xvfb :600 -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 &
 PIDS+=($!)
@@ -112,9 +72,15 @@ sleep 4
 echo "== idle (${SECONDS_PHASE}s, still screen, RTT $((DELAY * 2)) ms netem)"
 python3 "$HERE/procstat.py" "$SECONDS_PHASE" "$SERVE:serve" "$VIEWER:viewer"
 
-echo "== moving window (${SECONDS_PHASE}s)"
+echo "== $WORKLOAD (${SECONDS_PHASE}s, rate ${RATE:-0} kbit/s)"
 : >"$WORK/stats"
-DISPLAY=:600 python3 "$HERE/xmove.py" "$WINDOW" "$((SECONDS_PHASE + 1))" &
+if [ "$WORKLOAD" = scroll ]; then
+    # Full-screen scrolling text: the worst case for a screen codec.
+    DISPLAY=:600 timeout "$((SECONDS_PHASE + 1))" xterm -geometry 237x75+0+0 \
+        -e sh -c 'while :; do ls -la /usr/lib; done' &
+else
+    DISPLAY=:600 python3 "$HERE/xmove.py" "$WINDOW" "$((SECONDS_PHASE + 1))" &
+fi
 MOVER=$!
 : >"$WORK/lat.before"
 LINES_BEFORE=$(wc -l <"$WORK/viewer.log")

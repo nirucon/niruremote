@@ -348,12 +348,18 @@ pub fn connect(request: &ConnectRequest) -> Result<(), String> {
                     .and_then(|peer| peer.ip.clone())
                     .filter(|_| protocol != "ssh")
                     .unwrap_or(host.clone()),
-                port: option("port").and_then(|port| port.parse().ok()),
+                port: saved.as_ref().and_then(|connection| connection.port()),
                 user: option("user"),
                 domain: option("domain"),
                 password: match &saved {
-                    Some(connection) if protocol != "ssh" => {
-                        crate::secrets::lookup(&connection.id).unwrap_or(None)
+                    Some(connection) if connection.uses_password() => {
+                        match crate::secrets::lookup(&connection.id) {
+                            Ok(password) => password,
+                            Err(error) => {
+                                eprintln!("no saved password: {}", sanitize(&error));
+                                None
+                            }
+                        }
                     }
                     _ => None,
                 },

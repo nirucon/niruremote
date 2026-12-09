@@ -473,7 +473,14 @@ pub fn runtime_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("NIRUREMOTE_RUNTIME_DIR") {
         return PathBuf::from(path);
     }
-    if let Some(base) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+    // XDG_RUNTIME_DIR, else the standard /run/user/UID (an SSH login
+    // without pam_systemd has no XDG_RUNTIME_DIR, and host and client
+    // records must still meet in one place).
+    let candidates = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(std::iter::once(PathBuf::from(format!("/run/user/{}", uid()))));
+    for base in candidates {
         let ours = fs::metadata(&base).is_ok_and(|metadata| {
             use std::os::unix::fs::MetadataExt;
             metadata.is_dir() && metadata.uid() == uid()

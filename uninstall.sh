@@ -9,7 +9,7 @@ for argument in "$@"; do
         --user) USER_ONLY=1 ;;
         --help|-h)
             echo "Usage: ./uninstall.sh [--user] [--purge]"
-            echo "  --user   remove ~/.local/bin/niruremote"
+            echo "  --user   remove the programs from ~/.local/bin"
             echo "  --purge  also remove ~/.local/state/niruremote and ~/.cache/niruremote"
             exit 0
             ;;
@@ -33,15 +33,27 @@ remove_path() {
     fi
 }
 
-if [ "$USER_ONLY" = 1 ]; then
-    remove_path "$HOME/.local/bin/niruremote"
-else
-    remove_path /usr/local/bin/niruremote
-    if [ -L "$HOME/.local/bin/niruremote" ]; then
-        rm -f "$HOME/.local/bin/niruremote"
-        echo "Removed $HOME/.local/bin/niruremote"
+PROGRAMS="niruremote niruremote-viewer niruremote-desktop"
+
+# Stop own desktops first so nothing keeps running from a removed binary.
+for desktop in "$HOME/.local/bin/niruremote-desktop" /usr/local/bin/niruremote-desktop; do
+    if [ -x "$desktop" ]; then
+        "$desktop" stop all >/dev/null 2>&1 || true
+        break
     fi
-fi
+done
+
+for name in $PROGRAMS; do
+    if [ "$USER_ONLY" = 1 ]; then
+        remove_path "$HOME/.local/bin/$name"
+    else
+        remove_path "/usr/local/bin/$name"
+        if [ -L "$HOME/.local/bin/$name" ]; then
+            rm -f "$HOME/.local/bin/$name"
+            echo "Removed $HOME/.local/bin/$name"
+        fi
+    fi
+done
 
 if [ "$PURGE" = 1 ]; then
     rm -rf "$HOME/.local/state/niruremote" "$HOME/.cache/niruremote"

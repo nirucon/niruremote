@@ -16,8 +16,10 @@ Usage: ./install.sh [--user|--system|--prefix DIR] [--build]
   --build         Force a local cargo build
   --help          Show this help
 
-The installer only installs the niruremote binary. It does not install
-x11vnc, a VNC viewer or change any firewall. Run \`niruremote setup\` after.
+The installer installs three programs: niruremote (CLI and host side),
+niruremote-viewer (the viewer window) and niruremote-desktop (own desktops
+on a host). They must stay in one directory. It changes no firewall and
+listens on no port. Run \`niruremote setup\` after.
 EOF
 }
 
@@ -57,65 +59,71 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
+PROGRAMS="niruremote niruremote-viewer niruremote-desktop"
+
 download_binary() {
-    local url="https://github.com/nirucon/niruremote/releases/download/v${VERSION}/niruremote"
-    local sums="https://github.com/nirucon/niruremote/releases/download/v${VERSION}/SHA256SUMS"
+    local base="https://github.com/nirucon/niruremote/releases/download/v${VERSION}"
     command -v sha256sum >/dev/null 2>&1 || {
-        echo "install.sh: sha256sum is required to verify the release binary" >&2
+        echo "install.sh: sha256sum is required to verify the release binaries" >&2
         exit 1
     }
     TMP=$(mktemp -d "${TMPDIR:-/tmp}/niruremote-install.XXXXXX")
     echo "Downloading prebuilt niruremote $VERSION ..."
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 3 -o "$TMP/niruremote" "$url"
-        curl -fsSL --retry 3 -o "$TMP/SHA256SUMS" "$sums"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$TMP/niruremote" "$url"
-        wget -qO "$TMP/SHA256SUMS" "$sums"
-    else
-        echo "install.sh: curl or wget is required to download the release binary" >&2
-        exit 1
-    fi
+    local name
+    for name in SHA256SUMS $PROGRAMS; do
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL --retry 3 -o "$TMP/$name" "$base/$name"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -qO "$TMP/$name" "$base/$name"
+        else
+            echo "install.sh: curl or wget is required to download the release binaries" >&2
+            exit 1
+        fi
+    done
     local expected actual
-    expected=$(awk '$2 == "niruremote" || $2 == "*niruremote" { print $1; exit }' "$TMP/SHA256SUMS")
-    actual=$(sha256sum "$TMP/niruremote" | awk '{print $1}')
-    if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
-        echo "install.sh: downloaded binary failed SHA-256 verification" >&2
-        exit 1
-    fi
-    chmod +x "$TMP/niruremote"
-    BIN=$TMP/niruremote
+    for name in $PROGRAMS; do
+        expected=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$TMP/SHA256SUMS")
+        actual=$(sha256sum "$TMP/$name" | awk '{print $1}')
+        if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "install.sh: $name failed SHA-256 verification" >&2
+            exit 1
+        fi
+        chmod +x "$TMP/$name"
+    done
+    SRC=$TMP
 }
 
-fresh_binary() {
-    local binary=$1
-    [ -x "$binary" ] || return 1
-    local newer
-    newer=$(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/Cargo.toml" "$SCRIPT_DIR/Cargo.lock" \
-        -newer "$binary" -print -quit 2>/dev/null || true)
-    [ -z "$newer" ]
+fresh_build() {
+    local dir=$1 name newer
+    for name in $PROGRAMS; do
+        [ -x "$dir/$name" ] || return 1
+        newer=$(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/desktop/src" "$SCRIPT_DIR/Cargo.toml" \
+            "$SCRIPT_DIR/Cargo.lock" -newer "$dir/$name" -print -quit 2>/dev/null || true)
+        [ -z "$newer" ] || return 1
+    done
 }
 
-BIN=
+# SRC: the directory that holds all three programs.
+SRC=
 if [ "$FORCE_BUILD" = 1 ]; then
     command -v cargo >/dev/null 2>&1 || {
         echo "install.sh: cargo is required for --build" >&2
         exit 1
     }
     echo "Building niruremote $VERSION ..."
-    cargo build --release --locked
-    BIN=$SCRIPT_DIR/target/release/niruremote
-elif [ -x "$SCRIPT_DIR/niruremote" ]; then
-    BIN=$SCRIPT_DIR/niruremote
-elif fresh_binary "$SCRIPT_DIR/target/release/niruremote"; then
-    BIN=$SCRIPT_DIR/target/release/niruremote
-elif fresh_binary "$SCRIPT_DIR/target/x86_64-unknown-linux-musl/release/niruremote"; then
-    BIN=$SCRIPT_DIR/target/x86_64-unknown-linux-musl/release/niruremote
+    cargo build --release --locked --workspace
+    SRC=$SCRIPT_DIR/target/release
+elif [ -x "$SCRIPT_DIR/niruremote" ] && [ -x "$SCRIPT_DIR/niruremote-viewer" ]; then
+    SRC=$SCRIPT_DIR
+elif fresh_build "$SCRIPT_DIR/target/release"; then
+    SRC=$SCRIPT_DIR/target/release
 else
     download_binary
 fi
 
-[ -x "$BIN" ] || { echo "install.sh: no runnable binary at $BIN" >&2; exit 1; }
+for name in $PROGRAMS; do
+    [ -x "$SRC/$name" ] || { echo "install.sh: no runnable $name in $SRC" >&2; exit 1; }
+done
 
 as_root() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -134,23 +142,33 @@ as_root() {
     exit 1
 }
 
+install_into() {
+    local dir=$1 name
+    shift
+    for name in $PROGRAMS; do
+        "$@" install -Dm755 "$SRC/$name" "$dir/$name"
+        echo "Installed $dir/$name"
+    done
+}
+
 install_system() {
     if [ "$(id -u)" -eq 0 ] || [ -w /usr/local/bin ]; then
-        install -Dm755 "$BIN" /usr/local/bin/niruremote
+        install_into /usr/local/bin
     else
-        as_root install -Dm755 "$BIN" /usr/local/bin/niruremote
+        install_into /usr/local/bin as_root
     fi
-    # NIRUX extras detect installed extras in ~/.local/bin. Keep a user-visible
-    # symlink even when the real binary lives in /usr/local/bin.
+    # NIRUX extras detect installed extras in ~/.local/bin. Keep user-visible
+    # symlinks even when the real programs live in /usr/local/bin.
     mkdir -p "$HOME/.local/bin"
-    ln -sf /usr/local/bin/niruremote "$HOME/.local/bin/niruremote"
-    echo "Installed /usr/local/bin/niruremote"
-    echo "Symlinked $HOME/.local/bin/niruremote"
+    local name
+    for name in $PROGRAMS; do
+        ln -sf "/usr/local/bin/$name" "$HOME/.local/bin/$name"
+    done
+    echo "Symlinked them in $HOME/.local/bin"
 }
 
 install_user() {
-    install -Dm755 "$BIN" "$HOME/.local/bin/niruremote"
-    echo "Installed $HOME/.local/bin/niruremote"
+    install_into "$HOME/.local/bin"
     case ":$PATH:" in
         *":$HOME/.local/bin:"*) ;;
         *) echo "Note: add $HOME/.local/bin to PATH for non-login SSH sessions." ;;
@@ -160,18 +178,15 @@ install_user() {
 case "$MODE" in
     system) install_system ;;
     user) install_user ;;
-    prefix)
-        install -Dm755 "$BIN" "$PREFIX/niruremote"
-        echo "Installed $PREFIX/niruremote"
-        ;;
+    prefix) install_into "$PREFIX" ;;
 esac
 
 cat <<EOF
 
 Next steps:
-  niruremote setup           # check x11vnc and a VNC viewer on this machine
-  niruremote probe --json    # inspect the local X11 session
-  niruremote enable          # on the machine you want to connect to
-  niruremote peers --refresh # on the machine you sit at
-  niruremote connect HOST    # graphical remote desktop over Tailscale + SSH
+  niruremote setup                     # check this machine (dummy X driver, PipeWire, FreeRDP)
+  niruremote probe --json              # inspect the local X11 session
+  niruremote peers --refresh           # on the machine you sit at
+  niruremote connect HOST              # see HOST's screen over Tailscale + SSH
+  niruremote connect HOST --kind desktop   # an own desktop on HOST
 EOF

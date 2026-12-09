@@ -195,9 +195,16 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn start(sender: LinkSender) -> Result<Source, String> {
+    /// Capture the default sink's monitor. `runtime_dir` selects another
+    /// PipeWire instance (an own desktop's private one).
+    pub fn start(sender: LinkSender, runtime_dir: Option<&str>) -> Result<Source, String> {
         let mut encoder = OpusEncoder::new(96_000)?;
         let mut command = pw_cat("--record")?;
+        if let Some(dir) = runtime_dir {
+            command
+                .env("XDG_RUNTIME_DIR", dir)
+                .env_remove("PIPEWIRE_REMOTE");
+        }
         command
             .args([
                 "-P",
@@ -269,8 +276,15 @@ impl Drop for Source {
 
 /// Client side: decode packets and play them, keeping at most ~250 ms
 /// buffered so a burst after a network stall does not add lasting delay.
+enum Output {
+    PipeWire(Child),
+    /// Tests: raw PCM to a file (NIRUREMOTE_AUDIO_OUT), so an end-to-end
+    /// test never plays sound on the machine it runs on.
+    File(std::fs::File),
+}
+
 pub struct Player {
-    child: Child,
+    output: Output,
     decoder: OpusDecoder,
     buffered_until: Instant,
     last_sequence: Option<u32>,
@@ -279,6 +293,15 @@ pub struct Player {
 impl Player {
     pub fn new() -> Result<Player, String> {
         let decoder = OpusDecoder::new()?;
+        if let Some(path) = std::env::var_os("NIRUREMOTE_AUDIO_OUT") {
+            let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+            return Ok(Player {
+                output: Output::File(file),
+                decoder,
+                buffered_until: Instant::now(),
+                last_sequence: None,
+            });
+        }
         let mut command = pw_cat("--playback")?;
         command
             .args(["--latency", "40ms", "--media-role", "Communication", "-"])
@@ -290,7 +313,7 @@ impl Player {
             .spawn()
             .map_err(|error| format!("pw-cat: {error}"))?;
         Ok(Player {
-            child,
+            output: Output::PipeWire(child),
             decoder,
             buffered_until: Instant::now(),
             last_sequence: None,
@@ -321,8 +344,15 @@ impl Player {
         for sample in &pcm {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        if let Some(stdin) = self.child.stdin.as_mut() {
-            let _ = stdin.write_all(&bytes);
+        match &mut self.output {
+            Output::PipeWire(child) => {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let _ = stdin.write_all(&bytes);
+                }
+            }
+            Output::File(file) => {
+                let _ = file.write_all(&bytes);
+            }
         }
         let length =
             Duration::from_micros(pcm.len() as u64 / CHANNELS as u64 * 1_000_000 / RATE as u64);
@@ -332,8 +362,10 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        crate::util::stop_child(&mut self.child, Duration::from_millis(300));
+        if let Output::PipeWire(child) = &mut self.output {
+            drop(child.stdin.take());
+            crate::util::stop_child(child, Duration::from_millis(300));
+        }
     }
 }
 

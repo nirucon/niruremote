@@ -56,6 +56,19 @@ pub struct HostSession {
     pub started: u64,
     #[serde(default)]
     pub monitor: Option<String>,
+    /// The own desktop (kind=desktop) this session shows, or for a
+    /// detached desktop (pid 0) the desktop itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// False only for a detached own desktop that waits for a client.
+    #[serde(default = "yes")]
+    pub attached: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub fn record_path(pid: u32) -> PathBuf {
@@ -170,6 +183,15 @@ fn open_display(hello: &proto::Hello) -> Result<Display, String> {
     }
 }
 
+/// The PipeWire runtime directory of an own desktop (None: the user's).
+fn audio_dir(target: &Display) -> Option<&str> {
+    target
+        .desktop
+        .as_ref()
+        .and_then(|desktop| desktop.audio.as_ref())
+        .and_then(|audio| audio.runtime_dir.as_deref())
+}
+
 fn run_session(
     input: &mut File,
     output: &mut File,
@@ -229,7 +251,10 @@ fn run_session(
         audio: audio::available(),
         locker: locker.clone(),
         session_id: session_id.clone(),
-        resizable: target.desktop.is_some(),
+        resizable: target
+            .desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.resizable),
     };
     sender.send(Frame::json(Channel::Control, kind::WELCOME, &welcome));
     sender.send(Frame::new(
@@ -254,6 +279,9 @@ fn run_session(
         protocol: "v2".into(),
         started: now_secs(),
         monitor: hello.monitor.clone(),
+        desktop: target.desktop.as_ref().map(|desktop| desktop.id.clone()),
+        size: Some(format!("{width}x{height}")),
+        attached: true,
     };
     let _ = crate::util::ensure_private_dir(&runtime_dir());
     let _ = crate::util::write_json(&record_path(record.pid), &record);
@@ -277,7 +305,8 @@ fn run_session(
         clipboard::HostClipboard::start(&target.display, sender.clone(), Arc::clone(&focused));
     let audio_source: Arc<Mutex<Option<audio::Source>>> = Arc::new(Mutex::new(None));
     if hello.audio {
-        *audio_source.lock().unwrap() = audio::Source::start(sender.clone()).ok();
+        *audio_source.lock().unwrap() =
+            audio::Source::start(sender.clone(), audio_dir(&target)).ok();
     }
     {
         let mut input = input
@@ -512,7 +541,9 @@ impl Stream<'_> {
                         if let Some(on) = settings.audio {
                             let mut source = audio_source.lock().unwrap();
                             if on && source.is_none() {
-                                *source = audio::Source::start(self.sender.clone()).ok();
+                                *source =
+                                    audio::Source::start(self.sender.clone(), audio_dir(target))
+                                        .ok();
                             } else if !on {
                                 source.take();
                             }
@@ -836,23 +867,56 @@ pub fn host_sessions() -> Vec<HostSession> {
                     protocol: "vnc".into(),
                     started: old.started_at,
                     monitor: None,
+                    desktop: None,
+                    size: None,
+                    attached: true,
                 });
             }
         }
+    }
+    // Own desktops without a client right now (they keep running, like
+    // tmux); attached ones are already listed through their session.
+    for desktop in crate::desktop::list().unwrap_or_default() {
+        if sessions
+            .iter()
+            .any(|session| session.desktop.as_deref() == Some(desktop.id.as_str()))
+        {
+            continue;
+        }
+        sessions.push(HostSession {
+            id: format!("desktop-{}", sanitize(&desktop.id)),
+            pid: 0,
+            from: String::new(),
+            client: String::new(),
+            kind: "desktop".into(),
+            protocol: "v2".into(),
+            started: desktop
+                .started
+                .as_str()
+                .and_then(crate::util::parse_rfc3339)
+                .or_else(|| desktop.started.as_u64())
+                .unwrap_or(0),
+            monitor: None,
+            desktop: Some(sanitize(&desktop.id)),
+            size: Some(sanitize(&desktop.size)),
+            attached: desktop.attached,
+        });
     }
     sessions.sort_by_key(|session| session.started);
     sessions
 }
 
-/// `niruremote host disconnect ID|all`.
+/// `niruremote host disconnect ID|all`. Ends client connections; an own
+/// desktop keeps running detached (stop it with `niruremote-desktop stop`).
 pub fn host_disconnect(which: &str) -> Result<usize, String> {
     let sessions = host_sessions();
     let chosen: Vec<&HostSession> = sessions
         .iter()
+        .filter(|session| session.pid != 0)
         .filter(|session| which == "all" || session.id == which || session.pid.to_string() == which)
         .collect();
     if chosen.is_empty() {
-        return Err(format!("no host session {}", sanitize(which)));
+        return Err(format!("no connected host session {}", sanitize(which)));
     }
     for session in &chosen {
         unsafe {
