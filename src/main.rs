@@ -36,11 +36,11 @@ fn run() -> Result<(), String> {
 
     match command.as_str() {
         "probe" => {
-            let local = agent::probe();
+            let local = agent::probe_with_monitors();
             agent::print_local(&local, has_flag(&rest, "--json"))
         }
         "status" => {
-            let local = agent::probe();
+            let local = agent::probe_with_monitors();
             agent::print_local(&local, has_flag(&rest, "--json"))
         }
         "enable" => agent::enable(),

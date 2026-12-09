@@ -188,6 +188,7 @@ fn map_linux(local: crate::json::LocalState, checked_at: u64) -> CachedPeer {
         other => ("error".into(), format!("Agent state: {}", sanitize(other))),
     };
     let locked = local.locker.is_some();
+    let monitors = local.monitors.clone();
     let kinds = if state == "update-needed" {
         vec!["ssh".to_string()]
     } else {
@@ -197,6 +198,7 @@ fn map_linux(local: crate::json::LocalState, checked_at: u64) -> CachedPeer {
         state,
         kinds,
         locked,
+        monitors,
         detail,
         mode,
         version,
@@ -210,6 +212,7 @@ fn cached_error(error: SshError, checked_at: u64) -> CachedPeer {
     CachedPeer {
         state: error.state.clone(),
         kinds: Vec::new(),
+        monitors: Vec::new(),
         locked: false,
         detail: error.detail.clone(),
         mode: None,
@@ -228,6 +231,7 @@ fn offline_cache(peer: &Peer, checked_at: u64) -> CachedPeer {
     CachedPeer {
         state: "offline".into(),
         kinds: Vec::new(),
+        monitors: Vec::new(),
         locked: false,
         detail,
         mode: None,
@@ -242,6 +246,7 @@ fn unsupported_cache() -> CachedPeer {
     CachedPeer {
         state: "unsupported".into(),
         kinds: Vec::new(),
+        monitors: Vec::new(),
         locked: false,
         detail: "not a remote desktop host".into(),
         mode: None,
@@ -260,6 +265,7 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
         return CachedPeer {
             state: "unreachable".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "RDP port 3389 is closed; enable Remote Desktop on Windows".into(),
             mode: Some("rdp".into()),
@@ -273,6 +279,7 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
         CachedPeer {
             state: "client-ready".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "RDP reachable · Windows Remote Desktop".into(),
             mode: Some("rdp".into()),
@@ -285,6 +292,7 @@ fn probe_windows(peer: &Peer, checked_at: u64) -> CachedPeer {
         CachedPeer {
             state: "no-local-client".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "RDP reachable · install FreeRDP to connect".into(),
             mode: Some("rdp".into()),
@@ -304,6 +312,7 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
         return CachedPeer {
             state: "unreachable".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "Screen Sharing port 5900 is closed; enable it in macOS".into(),
             mode: Some("vnc".into()),
@@ -317,6 +326,7 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
         CachedPeer {
             state: "client-ready".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "Screen Sharing reachable · macOS VNC".into(),
             mode: Some("vnc".into()),
@@ -329,6 +339,7 @@ fn probe_macos(peer: &Peer, checked_at: u64) -> CachedPeer {
         CachedPeer {
             state: "no-local-client".into(),
             kinds: Vec::new(),
+            monitors: Vec::new(),
             locked: false,
             detail: "VNC reachable · install a VNC viewer to connect".into(),
             mode: Some("vnc".into()),
@@ -344,6 +355,7 @@ fn unknown_cache(detail: &str) -> CachedPeer {
     CachedPeer {
         state: "unknown".into(),
         kinds: Vec::new(),
+        monitors: Vec::new(),
         locked: false,
         detail: detail.into(),
         mode: None,

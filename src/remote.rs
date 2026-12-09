@@ -36,6 +36,12 @@ pub struct PeerEntry {
     pub detail: String,
     pub last_seen: Option<String>,
     pub kinds: Vec<String>,
+    /// How many monitors the host's screen has, when its probe said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitors: Option<u32>,
+    /// Their RandR names, in `--monitor N` order (N counts from 0).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub monitor_names: Vec<String>,
     pub version: Option<String>,
     pub checked_at: Option<u64>,
 }
@@ -170,6 +176,12 @@ pub fn peers(refresh: bool, timeout: Duration) -> Result<Vec<PeerEntry>, String>
                 detail: sanitize(&detail),
                 last_seen: peer.last_seen.clone(),
                 kinds: contract_kinds(&peer.os, cached),
+                monitors: cached
+                    .filter(|cached| !cached.monitors.is_empty())
+                    .map(|cached| cached.monitors.len() as u32),
+                monitor_names: cached
+                    .map(|cached| cached.monitors.iter().map(|name| sanitize(name)).collect())
+                    .unwrap_or_default(),
                 version: cached.and_then(|cached| cached.version.clone()),
                 checked_at: cached.map(|cached| cached.checked_at),
             }
@@ -975,10 +987,14 @@ mod tests {
             detail: "X11 :0".into(),
             last_seen: None,
             kinds: vec!["screen".into(), "ssh".into()],
+            monitors: Some(2),
+            monitor_names: vec!["DP-1".into(), "HDMI-1".into()],
             version: Some("0.3.0".into()),
             checked_at: Some(1),
         };
         let value = serde_json::to_value(vec![entry]).unwrap();
+        assert_eq!(value[0]["monitors"], 2);
+        assert_eq!(value[0]["monitor_names"][1], "HDMI-1");
         for key in [
             "name",
             "host",

@@ -257,6 +257,19 @@ impl X11Capture {
     }
 }
 
+/// The RandR monitor names of `display` (`XAUTHORITY` from the
+/// environment), in the order `--monitor N` counts them.
+pub fn monitor_names(display: &str) -> Vec<String> {
+    let Ok((conn, screen)) = x11rb::connect(Some(display)) else {
+        return Vec::new();
+    };
+    let root = conn.setup().roots[screen].root;
+    read_monitors(&conn, root)
+        .into_iter()
+        .map(|monitor| monitor.name)
+        .collect()
+}
+
 fn read_monitors(conn: &RustConnection, root: xproto::Window) -> Vec<MonitorInfo> {
     let Ok(cookie) = conn.randr_get_monitors(root, true) else {
         return Vec::new();

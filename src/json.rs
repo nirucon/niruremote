@@ -47,6 +47,9 @@ pub struct LocalState {
     /// Live `connect` sessions served by this agent.
     #[serde(default)]
     pub sessions: u32,
+    /// RandR monitor names of the shared screen (0.3+, `probe` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monitors: Vec<String>,
 }
 
 /// Remote-desktop mode served over the SSH channel itself (0.2.0+).
@@ -74,6 +77,7 @@ impl LocalState {
             supported_modes: Vec::new(),
             locker: None,
             sessions: 0,
+            monitors: Vec::new(),
         }
     }
 }
@@ -161,6 +165,9 @@ pub struct CachedPeer {
     /// The shared screen is locked.
     #[serde(default)]
     pub locked: bool,
+    /// RandR monitor names of the shared screen.
+    #[serde(default)]
+    pub monitors: Vec<String>,
     pub detail: String,
     pub mode: Option<String>,
     pub version: Option<String>,

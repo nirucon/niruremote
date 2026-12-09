@@ -19,6 +19,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// `probe` plus the monitors of the shared screen, for the `probe`
+/// command: it sets `XAUTHORITY`, so call it before any thread starts.
+pub fn probe_with_monitors() -> LocalState {
+    let mut local = probe();
+    if local.session.session_type == "x11"
+        && let Some(display) = local.session.display.clone()
+    {
+        if let Some(auth) = &local.session.auth_file {
+            // SAFETY: the `probe` command is single-threaded at this point.
+            unsafe { std::env::set_var("XAUTHORITY", auth) };
+        }
+        local.monitors = crate::capture::monitor_names(&display);
+    }
+    local
+}
+
 pub fn probe() -> LocalState {
     let session = session::discover();
     let backend = backend_info();
