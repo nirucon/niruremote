@@ -3,6 +3,12 @@
 //! One library, two programs: `niruremote` (CLI, host agent, protocol v2
 //! streamer) and `niruremote-viewer` (the native viewer window).
 #![allow(clippy::new_without_default)]
+// Style lints that newer toolchains enable once rust-version allows let
+// chains, `is_multiple_of` and `as_chunks`; the code keeps the forms that
+// read the same on every supported compiler.
+#![allow(clippy::collapsible_if)]
+#![allow(clippy::manual_is_multiple_of)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod adapt;
 pub mod agent;

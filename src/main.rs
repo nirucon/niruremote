@@ -73,16 +73,17 @@ fn run() -> Result<(), String> {
                 "connect needs a machine name, IP or saved connection".to_string()
             })?;
             let kind = value_of(&rest, "--kind");
-            if let Some(kind) = &kind {
-                if kind != "screen" && kind != "desktop" {
-                    return Err("--kind is screen or desktop".into());
-                }
+            if let Some(kind) = &kind
+                && kind != "screen"
+                && kind != "desktop"
+            {
+                return Err("--kind is screen or desktop".into());
             }
             let protocol = value_of(&rest, "--protocol");
-            if let Some(protocol) = &protocol {
-                if !["nirux", "rdp", "vnc", "ssh"].contains(&protocol.as_str()) {
-                    return Err("--protocol is nirux, rdp, vnc or ssh".into());
-                }
+            if let Some(protocol) = &protocol
+                && !["nirux", "rdp", "vnc", "ssh"].contains(&protocol.as_str())
+            {
+                return Err("--protocol is nirux, rdp, vnc or ssh".into());
             }
             let audio = match value_of(&rest, "--audio").as_deref() {
                 None => None,
