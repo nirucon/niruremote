@@ -99,7 +99,9 @@ current user.
   password gate that `serve` draws itself. No frame of the desktop is
   captured and no input, clipboard, file or sound reaches it until the
   account password has been checked by PAM (`nirulock --check-password`,
-  the nirulock service). Five wrong passwords end the session; the
+  the nirulock service). Dead keys and Compose sequences are composed with
+  the locale's compose table, so every password that can be typed in a
+  normal X session passes. Five wrong passwords end the session; the
   supervisor then refuses for a minute. The password travels inside the SSH
   channel and over stdin and the 0600 control socket, never in argv or a
   log. A confirmed lock is checked again at attach: a lock screen that died

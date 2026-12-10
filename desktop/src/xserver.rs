@@ -248,6 +248,31 @@ fn xrandr(display: &str, xauthority: &str, args: &[&str]) -> (bool, String) {
     crate::proc::run_bounded(&mut command, Duration::from_secs(5))
 }
 
+/// Give the Xorg dummy server evdev keycodes.
+///
+/// Without input devices Xorg's core keyboard uses the `base` rules, whose
+/// xfree86 keycodes differ from the evdev ones of every real session for
+/// AltGr, the arrows, Home/End, Super, Menu and more. The viewer sends evdev
+/// keycodes, so they must mean the same keys here (AltGr dead keys, Compose,
+/// the password gate). Later `setxkbmap -layout` calls of the session keep
+/// the rules. Returns why it failed.
+pub fn evdev_keycodes(display: &str, xauthority: &str) -> Result<(), String> {
+    let Some(binary) = util::find_program("setxkbmap") else {
+        return Err("setxkbmap is not installed".into());
+    };
+    let mut command = Command::new(binary);
+    command
+        .args(["-rules", "evdev", "-model", "pc105", "-layout", "us"])
+        .env("DISPLAY", display)
+        .env("XAUTHORITY", xauthority);
+    let (ok, out) = crate::proc::run_bounded(&mut command, Duration::from_secs(5));
+    if ok {
+        Ok(())
+    } else {
+        Err(util::clean_text(&out))
+    }
+}
+
 /// Set the screen to `w`x`h` with RANDR (Xorg dummy only). Modes made
 /// earlier by this program and no longer used are removed.
 pub fn resize(display: &str, xauthority: &str, (w, h): (u32, u32)) -> Result<(), String> {

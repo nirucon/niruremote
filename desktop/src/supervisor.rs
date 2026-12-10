@@ -206,6 +206,12 @@ impl Desktop {
                     "X server {} on :{line} (pid {pid})",
                     self.backend.as_str()
                 );
+                if self.backend == Backend::XorgDummy {
+                    let xauthority = self.paths.xauthority.to_string_lossy().into_owned();
+                    if let Err(error) = xserver::evdev_keycodes(&self.paths.display, &xauthority) {
+                        logln!(self, "keyboard keeps the server's keycodes: {error}");
+                    }
+                }
                 return Ok(());
             }
             logln!(

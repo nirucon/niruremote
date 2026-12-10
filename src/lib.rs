@@ -17,6 +17,7 @@ pub mod capture;
 pub mod client;
 pub mod clipboard;
 pub mod codec;
+pub mod compose;
 pub mod connections;
 pub mod convert;
 pub mod desktop;

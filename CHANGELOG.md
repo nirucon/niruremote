@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.3 (2026-12-10)
+
+- **The password gate types dead keys and Compose.** The attach gate of an
+  `unverified` desktop dropped dead keys, so a password with `´ ` ^ ~ ¨` or a
+  composed letter (`é`) could not pass it and the desktop had to be
+  stopped. The gate now feeds every key through the locale's compose table
+  (libxkbcommon, loaded at runtime, which reads the same Compose files as
+  libX11; a built-in Latin-1 table when it is missing): dead keys combine
+  with the next key, Compose (Multi_key) sequences work, and a key that
+  cancels a sequence is discarded, as in an X client. Escape and a check
+  also clear a pending dead key.
+- **Own desktops on the Xorg dummy driver use evdev keycodes.** Without
+  input devices Xorg used the `base` rules, whose keycodes differ from those
+  of every real session for AltGr, the arrows, Home/End, Super and Menu, so
+  those keys did something else in the desktop and at the gate. The
+  supervisor now sets `-rules evdev` right after the server starts; the
+  session's own `setxkbmap -layout` keeps them.
+- Tests: `compose` and `gate` unit tests (built-in and locale tables);
+  `tests/e2e-desktop.sh` sets the Swedish layout with Compose on Menu on
+  both ends and types a password with dead-key letters (é, ´, ^, ~, ¨
+  and the backtick) and a composed ø at the gate (the same letters
+  uncomposed are refused), checks that the Xorg dummy desktop
+  has evdev keycodes, and reads only its own run's lines of the shared
+  serve log.
+
 ## 0.3.2 (2026-12-09)
 
 - **Security: lock on detach fails closed.** An application in an own

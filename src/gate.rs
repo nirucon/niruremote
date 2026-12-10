@@ -12,9 +12,13 @@
 //! and audio start after it too.
 //!
 //! Keys arrive as X keycodes; they are turned into characters with the
-//! desktop's own keymap (Shift, AltGr and Caps Lock levels; no dead keys).
+//! desktop's own keymap (Shift, AltGr and Caps Lock levels) and composed
+//! like a normal X client: dead keys combine with the next key and Compose
+//! (Multi_key) sequences work, with the locale's compose table
+//! (`crate::compose`).
 
 use crate::codec::VideoEncoder;
+use crate::compose::{Compose, Composer};
 use crate::convert::{Yuv420, bgrx_to_i420};
 use crate::desktop::{self, Desktop};
 use crate::link::LinkSender;
@@ -45,12 +49,14 @@ pub struct Keymap {
     shift: u8,
     level3: u8,
     caps: bool,
+    compose: Composer,
 }
 
 /// What one key press means at the gate.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Key {
-    Char(char),
+    /// Text to add: one character, or what a compose sequence produced.
+    Text(String),
     Enter,
     Backspace,
     Clear,
@@ -66,14 +72,20 @@ impl Keymap {
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;
-        Ok(Keymap::new(
+        Ok(Keymap::with_composer(
             min,
             map.keysyms_per_keycode as usize,
             map.keysyms,
+            Composer::from_locale(),
         ))
     }
 
+    /// A keymap with the built-in compose table.
     pub fn new(min: u8, per: usize, syms: Vec<u32>) -> Keymap {
+        Keymap::with_composer(min, per, syms, Composer::builtin())
+    }
+
+    pub fn with_composer(min: u8, per: usize, syms: Vec<u32>, compose: Composer) -> Keymap {
         Keymap {
             min,
             per,
@@ -81,7 +93,13 @@ impl Keymap {
             shift: 0,
             level3: 0,
             caps: false,
+            compose,
         }
+    }
+
+    /// Forget a half-typed compose sequence.
+    pub fn reset_compose(&mut self) {
+        self.compose.reset();
     }
 
     fn row(&self, keycode: u8) -> &[u32] {
@@ -119,6 +137,15 @@ impl Keymap {
             self.caps = !self.caps;
             return Key::None;
         }
+        let (sym, c) = self.resolve(&row, base);
+        // Every other key goes through the compose state first, as in an X
+        // client: a dead key or Multi_key starts a sequence, the next keys
+        // finish or cancel it (a cancelling key is discarded).
+        match self.compose.feed(sym) {
+            Compose::Composed(text) => return Key::Text(text),
+            Compose::Composing | Compose::Cancelled => return Key::None,
+            Compose::Pass => {}
+        }
         if RETURN.contains(&base) {
             return Key::Enter;
         }
@@ -128,21 +155,38 @@ impl Keymap {
         if base == ESCAPE {
             return Key::Clear;
         }
+        match c {
+            Some(c) => Key::Text(c.to_string()),
+            None => Key::None,
+        }
+    }
+
+    /// The keysym a key press produces with the current levels, and its
+    /// character if it types one.
+    fn resolve(&self, row: &[u32], base: u32) -> (u32, Option<char>) {
+        if RETURN.contains(&base) || base == BACKSPACE || base == ESCAPE {
+            return (base, None);
+        }
         // Keypad digits whatever the Num Lock state of the client.
-        if let Some(c) = row.iter().find_map(|sym| keypad_char(*sym)) {
-            return Key::Char(c);
+        if let Some((sym, c)) = row
+            .iter()
+            .find_map(|sym| keypad_char(*sym).map(|c| (*sym, c)))
+        {
+            return (sym, Some(c));
         }
         let shift = self.shift > 0;
         let index = if self.level3 > 0 { 4 } else { 0 } + usize::from(shift);
         let mut sym = row.get(index).copied().unwrap_or(0);
-        if sym == 0 && shift {
+        let one_symbol = sym == 0 && shift;
+        if one_symbol {
             // One-symbol rows: the shifted letter is the upper case.
             sym = row.get(index - 1).copied().unwrap_or(0);
         }
         let Some(mut c) = keysym_char(sym) else {
-            return Key::None;
+            // Dead keys, Multi_key and other keys without text.
+            return (sym, None);
         };
-        if shift && row.get(index).copied().unwrap_or(0) == 0 {
+        if one_symbol {
             c = c.to_uppercase().next().unwrap_or(c);
         }
         if self.caps && c.is_alphabetic() {
@@ -152,7 +196,15 @@ impl Keymap {
                 c.to_lowercase().next().unwrap_or(c)
             };
         }
-        Key::Char(c)
+        (char_keysym(c), Some(c))
+    }
+}
+
+/// The keysym of a character (Latin-1 directly, else the Unicode range).
+fn char_keysym(c: char) -> u32 {
+    match u32::from(c) {
+        n @ (0x20..=0x7e | 0xa0..=0xff) => n,
+        n => 0x0100_0000 + n,
     }
 }
 
@@ -309,15 +361,19 @@ pub fn run(
             (Channel::Input, _) => {
                 if let Ok(InputEvent::Key { keycode, down }) = InputEvent::from_frame(&frame) {
                     match keymap.event(keycode, down) {
-                        Key::Char(c) if entry.chars().count() < MAX_LEN => {
-                            entry.push(c);
-                            redraw = true;
+                        Key::Text(mut text) => {
+                            if entry.chars().count() + text.chars().count() <= MAX_LEN {
+                                entry.push_str(&text);
+                                redraw = true;
+                            }
+                            wipe(&mut text);
                         }
                         Key::Backspace => {
                             entry.pop();
                             redraw = true;
                         }
                         Key::Clear => {
+                            keymap.reset_compose();
                             wipe(&mut entry);
                             redraw = true;
                         }
@@ -326,6 +382,7 @@ pub fn run(
                             send(&picture, encoder)?;
                             let checked = desktop::unlock(target, &entry);
                             wipe(&mut entry);
+                            keymap.reset_compose();
                             match checked {
                                 Ok(()) => break Ok(()),
                                 Err(error) => {
@@ -383,6 +440,9 @@ mod tests {
             [0xff9c, 0xffb1, 0, 0, 0, 0],                        // 17 KP_End / KP_1
             [b'q' as u32, 0, 0, 0, 0, 0],                        // 18 one-symbol row
             [0xfe51, 0xfe50, 0, 0, 0, 0],                        // 19 dead keys
+            [0xfe57, 0xfe52, 0, 0, 0xfe53, 0],                   // 20 ¨ ^ ~
+            [0x20, 0, 0, 0, 0, 0],                               // 21 space
+            [0xff1b, 0, 0, 0, 0, 0],                             // 22 Escape
         ];
         Keymap::new(10, 6, rows.into_iter().flatten().collect())
     }
@@ -390,27 +450,67 @@ mod tests {
     #[test]
     fn levels_shift_altgr_and_caps() {
         let mut k = swedish();
-        assert_eq!(k.event(12, true), Key::Char('a'));
+        assert_eq!(k.event(12, true), Key::Text("a".into()));
         assert_eq!(k.event(10, true), Key::None);
-        assert_eq!(k.event(12, true), Key::Char('A'));
-        assert_eq!(k.event(13, true), Key::Char('"'));
+        assert_eq!(k.event(12, true), Key::Text("A".into()));
+        assert_eq!(k.event(13, true), Key::Text("\"".into()));
         assert_eq!(k.event(10, false), Key::None);
         assert_eq!(k.event(11, true), Key::None);
-        assert_eq!(k.event(13, true), Key::Char('@'));
+        assert_eq!(k.event(13, true), Key::Text("@".into()));
         assert_eq!(k.event(11, false), Key::None);
-        assert_eq!(k.event(14, true), Key::Char('å'));
+        assert_eq!(k.event(14, true), Key::Text("å".into()));
         assert_eq!(k.event(15, true), Key::None);
-        assert_eq!(k.event(14, true), Key::Char('Å'));
-        assert_eq!(k.event(13, true), Key::Char('2'));
+        assert_eq!(k.event(14, true), Key::Text("Å".into()));
+        assert_eq!(k.event(13, true), Key::Text("2".into()));
         assert_eq!(k.event(15, true), Key::None);
         assert_eq!(k.event(16, true), Key::Enter);
-        assert_eq!(k.event(17, true), Key::Char('1'));
+        assert_eq!(k.event(17, true), Key::Text("1".into()));
         assert_eq!(k.event(10, true), Key::None);
-        assert_eq!(k.event(18, true), Key::Char('Q'));
+        assert_eq!(k.event(18, true), Key::Text("Q".into()));
         // Releases and dead keys produce nothing.
         assert_eq!(k.event(12, false), Key::None);
-        assert_eq!(k.event(19, true), Key::None);
         assert_eq!(k.event(200, true), Key::None);
+    }
+
+    #[test]
+    fn dead_keys_combine_with_the_next_key() {
+        let mut k = swedish();
+        // dead_acute, a: á; dead_acute twice: ´; Shift+dead key = dead_grave.
+        assert_eq!(k.event(19, true), Key::None);
+        assert_eq!(k.event(19, false), Key::None);
+        assert_eq!(k.event(12, true), Key::Text("á".into()));
+        assert_eq!(k.event(19, true), Key::None);
+        assert_eq!(k.event(19, true), Key::Text("´".into()));
+        assert_eq!(k.event(10, true), Key::None);
+        assert_eq!(k.event(19, true), Key::None);
+        assert_eq!(k.event(12, true), Key::Text("À".into()));
+        assert_eq!(k.event(10, false), Key::None);
+        // dead_diaeresis / dead_circumflex / AltGr dead_tilde, then space.
+        assert_eq!(k.event(20, true), Key::None);
+        assert_eq!(k.event(21, true), Key::Text("\"".into()));
+        assert_eq!(k.event(10, true), Key::None);
+        assert_eq!(k.event(20, true), Key::None);
+        assert_eq!(k.event(10, false), Key::None);
+        assert_eq!(k.event(21, true), Key::Text("^".into()));
+        assert_eq!(k.event(11, true), Key::None);
+        assert_eq!(k.event(20, true), Key::None);
+        assert_eq!(k.event(11, false), Key::None);
+        assert_eq!(k.event(21, true), Key::Text("~".into()));
+        // Caps Lock composes the capital.
+        assert_eq!(k.event(15, true), Key::None);
+        assert_eq!(k.event(20, true), Key::None);
+        assert_eq!(k.event(12, true), Key::Text("Ä".into()));
+        assert_eq!(k.event(15, true), Key::None);
+        // Escape cancels a pending dead key and is discarded, like X; the
+        // next Escape clears.
+        assert_eq!(k.event(19, true), Key::None);
+        assert_eq!(k.event(22, true), Key::None);
+        assert_eq!(k.event(12, true), Key::Text("a".into()));
+        assert_eq!(k.event(22, true), Key::Clear);
+        // A reset forgets a pending dead key.
+        assert_eq!(k.event(19, true), Key::None);
+        k.reset_compose();
+        assert_eq!(k.event(12, true), Key::Text("a".into()));
     }
 
     #[test]

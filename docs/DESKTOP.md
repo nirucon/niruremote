@@ -202,7 +202,10 @@ no keyring and saved passwords are unavailable, and the desktop says so
   `LOCK NOT CONFIRMED`. Then nothing of the desktop is shown at the next
   attach: NIRUREMOTE shows a password gate first and starts the picture,
   input, clipboard, files and sound only after the account password was
-  accepted (PAM, the same service as NIRULOCK). The host gets a notification
+  accepted (PAM, the same service as NIRULOCK). The gate reads the keys
+  with the desktop's keymap and composes them like an X client: dead keys
+  (`´ ` ^ ~ ¨` on the Swedish layout) combine with the next key and Compose
+  sequences work, from the locale's compose table. The host gets a notification
   when a lock cannot be confirmed.
 - A detached desktop stops after `idle_timeout` (default 24 h; `never` keeps
   it). An attached one never times out.

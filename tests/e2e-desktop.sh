@@ -38,8 +38,10 @@ fi
 export NIRUREMOTE_DESKTOP_DISPLAYS=${DESKTOP_DISPLAYS} NIRUREMOTE_NOTIFY=off
 # Lock on detach: the supervisor finds niructl/nirulock in PATH. A fake
 # niructl runs the NIRULOCK under test (E2E_NIRULOCK, else the installed
-# one) and a fake `nirulock --check-password` accepts "e2e-secret" only, so
-# the attach gate can be tested without the account password.
+# one) and a fake `nirulock --check-password` accepts only the password in
+# fakebin/secret, so the attach gate can be tested without the account
+# password. It needs dead keys and Compose on the Swedish layout:
+# "e2e-sécret´^~¨`ø" (é ´ ^ ~ ¨ ` from dead keys, ø from Multi_key o /).
 FAKEBIN_REL=fakebin
 export EXTRA_ENV="NIRUREMOTE_DESKTOP_DISPLAYS=${DESKTOP_DISPLAYS} PATH=@WORK@/$FAKEBIN_REL:/usr/local/bin:/usr/bin:/bin"
 # shellcheck source=/dev/null
@@ -55,12 +57,13 @@ FAKE
 cat >"$WORK/$FAKEBIN_REL/nirulock" <<FAKE
 #!/bin/sh
 if [ "\$1" = --check-password ]; then
-    read -r pw
-    [ "\$pw" = e2e-secret ] && exit 0
+    IFS= read -r pw
+    [ "\$pw" = "\$(cat "$WORK/$FAKEBIN_REL/secret")" ] && exit 0
     exit 1
 fi
 exec "$REAL_LOCK" "\$@"
 FAKE
+printf '%s' 'e2e-sécret´^~¨`ø' >"$WORK/$FAKEBIN_REL/secret"
 chmod +x "$WORK/$FAKEBIN_REL/niructl" "$WORK/$FAKEBIN_REL/nirulock"
 fail() {
     echo "FAIL: $*"
@@ -97,6 +100,11 @@ ID=$(echo "$LIST" | field 'd["id"]')
 [ "$(echo "$LIST" | field 'd["attached"]')" = True ] || fail "desktop not attached"
 DISP=$(echo "$LIST" | field 'd["display"]')
 XAUTH=$(echo "$LIST" | field 'd["xauthority"]')
+if [ "$(echo "$LIST" | field 'd.get("backend")')" = xorg-dummy ]; then
+    DISPLAY=$DISP XAUTHORITY=$XAUTH setxkbmap -query | grep -q '^rules: *evdev$' \
+        || fail "the Xorg dummy desktop does not use evdev keycodes"
+    echo "ok    the Xorg dummy desktop uses evdev keycodes, like the viewer"
+fi
 echo "ok    desktop $ID on $DISP attached ($(echo "$LIST" | field 'd["size"]'), backend $(echo "$LIST" | field 'd.get("backend")'))"
 
 "$BIN/niruremote" host sessions --json | python3 -c '
@@ -170,6 +178,8 @@ echo "ok    re-attached to $ID with its windows intact"
 echo "== lock on detach while an application holds the grabs"
 HOLD="$BIN/examples/hold_grab"
 SERVE_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/niruremote/x11vnc.log"
+# Only this run's lines: the log is shared with earlier runs.
+SERVE_AT=$(wc -l <"$SERVE_LOG" 2>/dev/null || echo 0)
 lockstate() { "$DESKTOP_BIN" list --json | field 'd.get("lock")'; }
 wait_lock() {
     for _ in $(seq 1 100); do [ "$(lockstate)" = "$1" ] && return 0; sleep 0.25; done
@@ -190,9 +200,16 @@ type_viewer() {
     DISPLAY=:${VIEW_DISPLAY} xdotool type --delay 30 "$1"
     DISPLAY=:${VIEW_DISPLAY} xdotool key Return
 }
+key_viewer() {
+    local win
+    win=$(DISPLAY=:${VIEW_DISPLAY} xdotool search --class niruremote-viewer | head -1)
+    DISPLAY=:${VIEW_DISPLAY} xdotool windowfocus "$win"
+    sleep 0.3
+    DISPLAY=:${VIEW_DISPLAY} xdotool key --delay 40 "$@"
+}
 serve_said() {
     for _ in $(seq 1 40); do
-        tail -n 30 "$SERVE_LOG" 2>/dev/null | grep -q "$1" && return 0
+        tail -n +"$((SERVE_AT + 1))" "$SERVE_LOG" 2>/dev/null | tail -n 30 | grep -q "$1" && return 0
         sleep 0.25
     done
     return 1
@@ -223,7 +240,13 @@ else
         fail "the desktop log claims a confirmed lock"
     fi
     echo "ok    the desktop log says LOCK NOT CONFIRMED"
+    # The gate maps keys with the desktop's keymap and composes like an X
+    # client: Swedish layout on both sides, Compose on the Menu key. The
+    # viewer's Xvfb resets its keymap when its last client leaves, so its
+    # layout is set while the viewer runs.
+    DISPLAY=$DISP XAUTHORITY=$XAUTH setxkbmap se -option compose:menu || fail "setxkbmap on the desktop"
     start_viewer 3
+    DISPLAY=:${VIEW_DISPLAY} setxkbmap se -option compose:menu || fail "setxkbmap on the viewer display"
     [ "$(lockstate)" = unverified ] || fail "attach cleared the unverified lock without a password"
     serve_said "password gate" || fail "serve did not start the password gate"
     echo "ok    re-attach shows the password gate; the desktop stays unverified"
@@ -236,11 +259,20 @@ else
     [ "$(lockstate)" = unverified ] || fail "a wrong password opened the gate"
     serve_said "gate passed" && fail "a wrong password passed the gate"
     echo "ok    a wrong password keeps the gate closed"
-    type_viewer e2e-secret
+    # Without composing, the same letters are wrong.
+    type_viewer "e2e-secret"
+    sleep 1.5
+    [ "$(lockstate)" = unverified ] || fail "an uncomposed password opened the gate"
+    echo "ok    the password without its dead-key letters keeps the gate closed"
+    # A dead key cancelled by Escape must not leak into the password.
+    key_viewer dead_acute Escape
+    key_viewer e 2 e minus s dead_acute e c r e t dead_acute dead_acute \
+        dead_circumflex space dead_tilde space dead_diaeresis dead_diaeresis \
+        dead_grave dead_grave Multi_key o slash Return
     for _ in $(seq 1 40); do [ "$(lockstate)" = None ] && break; sleep 0.25; done
     [ "$(lockstate)" = None ] || fail "the right password did not open the gate (state $(lockstate))"
     serve_said "password gate passed" || fail "serve did not pass the gate"
-    echo "ok    the account password opens the gate; the session continues"
+    echo "ok    the password typed with dead keys and Compose opens the gate; the session continues"
     kill "$HOLDER"
     # B: an open menu holds the grabs. NIRULOCK breaks it and the lock is
     # confirmed: the lock screen holds the pointer and keyboard.
